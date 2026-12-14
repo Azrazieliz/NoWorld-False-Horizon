@@ -6,8 +6,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -17,7 +19,6 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Executors;
@@ -59,32 +60,106 @@ final class OGExternalBackupStore {
         }
         Uri directory = data.getData();
         int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        if (flags != (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+        if (flags != (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                || !ContentResolver.SCHEME_CONTENT.equals(directory.getScheme())
+                || !DocumentsContract.isTreeUri(directory)) {
             lastState = "folder_unavailable";
             return;
         }
         try {
             activity.getContentResolver().takePersistableUriPermission(directory, flags);
-            settings(activity).edit().putString(DIRECTORY, directory.toString()).commit();
-            lastState = "folder_ready";
+            lastState = settings(activity).edit().putString(DIRECTORY, directory.toString()).commit()
+                    && directory.equals(writableDirectory(activity)) ? "folder_ready" : "folder_unavailable";
         } catch (RuntimeException error) {
             lastState = "folder_unavailable";
         }
     }
 
     private static Uri writableDirectory(Context context) {
-        String selected = settings(context).getString(DIRECTORY, "");
-        if (selected.isEmpty()) {
-            return null;
-        }
-        Uri directory = Uri.parse(selected);
-        for (UriPermission permission : context.getContentResolver().getPersistedUriPermissions()) {
-            if (permission.isReadPermission() && permission.isWritePermission()
-                    && directory.equals(permission.getUri())) {
-                return directory;
+        try {
+            String selected = settings(context).getString(DIRECTORY, "");
+            if (selected.isEmpty()) {
+                return null;
             }
+            Uri directory = Uri.parse(selected);
+            if (!ContentResolver.SCHEME_CONTENT.equals(directory.getScheme())
+                    || !DocumentsContract.isTreeUri(directory)) {
+                return null;
+            }
+            for (UriPermission permission : context.getContentResolver().getPersistedUriPermissions()) {
+                if (permission.isReadPermission() && permission.isWritePermission()
+                        && directory.equals(permission.getUri())) {
+                    return directory;
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            return null; // A lost provider must not escape through a JNI state query.
         }
         return null;
+    }
+
+    // A provider can return a different document ID on rename, or reuse an ID
+    // later. A stored URI is not perpetual ownership of whatever it now names.
+    private static String childId(Uri directory, Uri document) {
+        try {
+            if (document == null || !ContentResolver.SCHEME_CONTENT.equals(document.getScheme())
+                    || !directory.getAuthority().equals(document.getAuthority())
+                    || !DocumentsContract.isTreeUri(document)
+                    || !DocumentsContract.getTreeDocumentId(directory).equals(
+                            DocumentsContract.getTreeDocumentId(document))) {
+                return "";
+            }
+            String id = DocumentsContract.getDocumentId(document);
+            if (id.isEmpty() || id.equals(DocumentsContract.getTreeDocumentId(directory))
+                    || !DocumentsContract.buildDocumentUriUsingTree(directory, id).equals(document)) {
+                return "";
+            }
+            return id;
+        } catch (RuntimeException invalid) {
+            return "";
+        }
+    }
+
+    private static boolean matchesBytes(ContentResolver resolver, Uri document,
+                                        long length, String digest) throws Exception {
+        if (length <= 0 || digest.isEmpty()) {
+            return false;
+        }
+        MessageDigest actual = MessageDigest.getInstance("SHA-256");
+        long remaining = length;
+        try (InputStream in = resolver.openInputStream(document)) {
+            if (in == null) {
+                return false;
+            }
+            byte[] buffer = new byte[128 * 1024];
+            for (int count; (count = in.read(buffer)) != -1; ) {
+                if (count <= 0 || count > remaining) {
+                    return false;
+                }
+                remaining -= count;
+                actual.update(buffer, 0, count);
+            }
+        }
+        return remaining == 0 && digest.equals(Base64.encodeToString(actual.digest(), Base64.NO_WRAP));
+    }
+
+    private static boolean matchesName(ContentResolver resolver, Uri document, String name) {
+        if (name.isEmpty()) {
+            return false;
+        }
+        try (Cursor cursor = resolver.query(document, new String[] {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        }, null, null, null)) {
+            return cursor != null && cursor.moveToFirst()
+                    && DocumentsContract.getDocumentId(document).equals(cursor.getString(0))
+                    && name.equals(cursor.getString(1)) && !cursor.isNull(2)
+                    && !DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2))
+                    && !cursor.moveToNext();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     static String state(Context context) {
@@ -103,6 +178,16 @@ final class OGExternalBackupStore {
                 && settings(context).getLong("last_day:" + directory, -1) < System.currentTimeMillis() / DAY_MS;
     }
 
+    private static JSONArray ownedReceipts(Context context, Uri directory) {
+        try {
+            return new JSONArray(settings(context).getString("owned:" + directory, "[]"));
+        } catch (Exception unreadable) {
+            // Continue making new snapshots. Never try to reconstruct deletion
+            // authority from filenames or a listing of the player's directory.
+            return new JSONArray();
+        }
+    }
+
     static void queue(Context activity, String sourcePath, String name) {
         Context context = activity.getApplicationContext();
         File source = new File(sourcePath);
@@ -117,10 +202,26 @@ final class OGExternalBackupStore {
             try {
                 Uri root = DocumentsContract.buildDocumentUriUsingTree(
                         directory, DocumentsContract.getTreeDocumentId(directory));
-                staged = DocumentsContract.createDocument(resolver, root, "application/octet-stream", name + ".partial");
-                if (staged == null) {
+                long length = source.length();
+                if (length <= 0 || !directory.equals(writableDirectory(context))) {
+                    throw new IllegalStateException("Backup source or selected folder unavailable.");
+                }
+                Uri created = DocumentsContract.createDocument(
+                        resolver, root, "application/octet-stream", name + ".partial");
+                String createdId = childId(directory, created);
+                if (createdId.isEmpty()) {
                     throw new IllegalStateException("Could not create backup document.");
                 }
+                // Refuse to open an already-owned backup with the provider's
+                // truncating write mode, even if it is presented as a new file.
+                JSONArray previous = ownedReceipts(context, directory);
+                for (int index = 0; index < previous.length(); ++index) {
+                    JSONObject entry = previous.optJSONObject(index);
+                    if (entry != null && createdId.equals(childId(directory, Uri.parse(entry.optString("uri"))))) {
+                        throw new IllegalStateException("Provider reused an existing backup.");
+                    }
+                }
+                staged = created;
                 MessageDigest expected = MessageDigest.getInstance("SHA-256");
                 try (InputStream in = new FileInputStream(source);
                      OutputStream out = resolver.openOutputStream(staged, "w")) {
@@ -134,32 +235,32 @@ final class OGExternalBackupStore {
                     }
                     out.flush();
                 }
-                MessageDigest written = MessageDigest.getInstance("SHA-256");
-                try (InputStream in = resolver.openInputStream(staged)) {
-                    if (in == null) {
-                        throw new IllegalStateException("Could not read backup document.");
-                    }
-                    byte[] buffer = new byte[128 * 1024];
-                    for (int count; (count = in.read(buffer)) != -1; ) {
-                        written.update(buffer, 0, count);
-                    }
-                }
-                if (!Arrays.equals(expected.digest(), written.digest())) {
+                String digest = Base64.encodeToString(expected.digest(), Base64.NO_WRAP);
+                if (!matchesBytes(resolver, staged, length, digest)) {
                     throw new IllegalStateException("Backup content was altered during transfer.");
                 }
-                Uri published = DocumentsContract.renameDocument(resolver, staged, name);
-                if (published == null) {
-                    throw new IllegalStateException("Could not publish completed backup document.");
-                }
+                // Once rename starts even an exception can mean publication
+                // succeeded remotely. Never delete the old handle in that case.
+                Uri ready = staged;
                 staged = null;
-                long now = System.currentTimeMillis();
-                rememberAndRotate(context, resolver, directory, published, now);
-                lastState = "backed_up";
-            } catch (Exception error) {
-                if (staged != null) {
-                    deleteOwnedDocument(resolver, staged);
+                Uri published = DocumentsContract.renameDocument(resolver, ready, name);
+                if (childId(directory, published).isEmpty()
+                        || !matchesBytes(resolver, published, length, digest)
+                        || !directory.equals(writableDirectory(context))) {
+                    throw new IllegalStateException("Could not verify published backup document.");
                 }
-                lastState = "backup_failed";
+                long now = System.currentTimeMillis();
+                rememberAndRotate(context, resolver, directory, published, now, name, length, digest, previous);
+                if (directory.equals(writableDirectory(context))) {
+                    lastState = "backed_up";
+                }
+            } catch (Exception error) {
+                if (directory.equals(writableDirectory(context))) {
+                    if (staged != null && matchesName(resolver, staged, name + ".partial")) {
+                        deleteOwnedDocument(resolver, staged);
+                    }
+                    lastState = "backup_failed";
+                }
             } finally {
                 source.delete(); // Only the dedicated internal staging snapshot owned by this transfer.
                 writing.set(false);
@@ -168,17 +269,13 @@ final class OGExternalBackupStore {
     }
 
     private static void rememberAndRotate(Context context, ContentResolver resolver,
-                                          Uri directory, Uri published, long now) throws Exception {
+                                          Uri directory, Uri published, long now, String name,
+                                          long length, String digest, JSONArray previous) throws Exception {
         SharedPreferences preferences = settings(context);
         String key = "owned:" + directory;
-        JSONArray previous;
-        try {
-            previous = new JSONArray(preferences.getString(key, "[]"));
-        } catch (Exception ignored) {
-            previous = new JSONArray(); // Unknown entries are never deleted.
-        }
         JSONArray admitted = new JSONArray();
-        admitted.put(new JSONObject().put("uri", published.toString()).put("utc", now));
+        admitted.put(new JSONObject().put("uri", published.toString()).put("utc", now)
+                .put("name", name).put("bytes", length).put("sha256", digest));
         Set<String> seenUris = new HashSet<>();
         seenUris.add(published.toString());
         for (int index = 0; index < previous.length(); ++index) {
@@ -187,7 +284,7 @@ final class OGExternalBackupStore {
                 continue;
             }
             String uri = entry.optString("uri");
-            if (uri.isEmpty() || !seenUris.add(uri)) {
+            if (uri.isEmpty() || !seenUris.add(uri) || childId(directory, Uri.parse(uri)).isEmpty()) {
                 continue;
             }
             admitted.put(entry);
@@ -207,7 +304,10 @@ final class OGExternalBackupStore {
             long week = entry.optLong("utc") / (7 * DAY_MS);
             boolean keep = index < DAILY_SNAPSHOTS
                     || (!olderWeeks.contains(week) && olderWeeks.size() < WEEKLY_SNAPSHOTS && olderWeeks.add(week));
-            if (keep || !deleteOwnedDocument(resolver, Uri.parse(entry.optString("uri")))) {
+            // Legacy receipts prove no byte identity. Keep their files intact.
+            Uri old = Uri.parse(entry.optString("uri"));
+            if (keep || !eligibleForRemoval(context, resolver, directory, published, old, entry)
+                    || !deleteOwnedDocument(resolver, old)) {
                 kept.put(entry);
             }
         }
@@ -220,6 +320,20 @@ final class OGExternalBackupStore {
         try {
             return DocumentsContract.deleteDocument(resolver, document);
         } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean eligibleForRemoval(Context context, ContentResolver resolver, Uri directory,
+                                              Uri published, Uri old, JSONObject entry) {
+        try {
+            String oldId = childId(directory, old);
+            return !oldId.isEmpty() && !oldId.equals(childId(directory, published))
+                    && directory.equals(writableDirectory(context))
+                    && matchesName(resolver, old, entry.optString("name"))
+                    && matchesBytes(resolver, old, entry.optLong("bytes"), entry.optString("sha256"))
+                    && directory.equals(writableDirectory(context));
+        } catch (Exception unavailable) {
             return false;
         }
     }

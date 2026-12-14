@@ -308,11 +308,13 @@ bool FOGCharacterProgressionService::ValidateRetainedVersionEquipment(IOGWorldSt
         if (!FOGEquipmentCatalog::LoadInstalled(Catalog,Error,false)) return false;
         for (const auto& B:Bindings)
         {
+            bool Found=false;
             FOGItemInstanceRecord Item;
             TArray<FOGItemModifierRecord> Modifiers;
             if (!Store.TryReadItemInstance(B.ItemId,Found,Item,Error) ||
                 !Store.ListItemModifiers(B.ItemId,Modifiers,Error)) return false;
-            if (!Found || (Item.OwnerEntityId!=Next.OwningRulerId && Item.OwnerEntityId!=Next.ManifestationId) ||
+            if (!Found || Item.ItemId!=B.ItemId || B.WearerEntityId!=Next.ManifestationId ||
+                (Item.OwnerEntityId!=Next.OwningRulerId && Item.OwnerEntityId!=Next.ManifestationId) ||
                 !Catalog.FindRule(Next,B.SlotId,Item) || !Modifiers.IsEmpty())
             { Error=TEXT("Transition requires an authored compatible mechanical rule for every retained equipped item."); return false; }
             bool Available=false;

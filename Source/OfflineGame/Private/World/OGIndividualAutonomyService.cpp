@@ -88,6 +88,28 @@ bool ReadProfile(IOGWorldStore& Store,const FOGEntityId& Runtime,TSharedPtr<FJso
     { Error=TEXT("The individual's admitted source closure is unavailable or changed; original action history is retained."); return false; }
     return true;
 }
+// A retained profile is not a second source of authority. Resolve bindings
+// with the same case-insensitive keys used by the rule executor, on admission
+// and on reopen, before allowing any of them to enter the live context.
+bool ProfileBindings(const TSharedPtr<FJsonObject>& Bindings,TMap<FName,FOGEntityId>& Out,FString& Error)
+{
+    static const TSet<FName> Reserved={TEXT("actor"),TEXT("subject"),TEXT("individual"),TEXT("owner"),TEXT("issuer"),
+        TEXT("cause"),TEXT("action_request"),TEXT("action_completion"),TEXT("action_target"),TEXT("effect_authority"),
+        TEXT("observed_receipt"),TEXT("source_primary"),TEXT("territory"),TEXT("location")};
+    Out.Reset();
+    for (const auto& Pair:Bindings->Values)
+    {
+        FString Text; FGuid Value;
+        if (Pair.Key.IsEmpty() || Pair.Key.Len()>=NAME_SIZE || Pair.Key.StartsWith(TEXT("effect_"),ESearchCase::IgnoreCase) ||
+            !Pair.Value.IsValid() || !Pair.Value->TryGetString(Text) || !FGuid::Parse(Text,Value) || !Value.IsValid())
+        { Error=TEXT("Individual objective bindings need a real name and entity identity."); return false; }
+        const FName Key(*Pair.Key);
+        if (Key.IsNone() || Reserved.Contains(Key) || Out.Contains(Key) || (Key==TEXT("target") && Pair.Key!=TEXT("target")))
+        { Error=TEXT("An individual objective binding aliases another binding or a canonical authority."); return false; }
+        Out.Add(Key,FOGEntityId(Value));
+    }
+    return true;
+}
 bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSharedPtr<FJsonObject>& State,
     int64 At,bool Offline,FOGStrategicRuleContext& Context,bool& CanAct,FString& Error,FOGOptionalPackageHost* Host)
 {
@@ -128,12 +150,12 @@ bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSh
     }
     const TSharedPtr<FJsonObject>* Bindings=nullptr;
     if (!State->TryGetObjectField(TEXT("bindings"),Bindings)) { Error=TEXT("Individual objective bindings are absent."); return false; }
-    for (const auto& Pair:(*Bindings)->Values)
-    {
-        FString Text; FGuid Value;
-        if (!Pair.Value->TryGetString(Text) || !FGuid::Parse(Text,Value)) { Error=TEXT("Individual objective binding is not a canonical entity identity."); return false; }
-        Context.Bindings.Add(FName(*Pair.Key),FOGEntityId(Value));
-    }
+    TMap<FName,FOGEntityId> Named;
+    if (!ProfileBindings(*Bindings,Named,Error)) return false;
+    if (Named.FindRef(TEXT("target"))!=Context.TargetId || !Context.ActorId.IsValid() ||
+        Runtime!=FOGIndividualAutonomyService::RuntimeIdFor(Context.ActorId))
+    { Error=TEXT("Retained individual or target does not match the admitted profile."); return false; }
+    Context.Bindings.Append(Named);
     FOGWorldIndividualView Individual;
     if (!FOGCharacterWorldStateService(Store).ReadIndividual(Context.ActorId,At,Individual,Error)) return false;
     CanAct=Individual.bAvailable;
@@ -200,49 +222,76 @@ bool AuthoredActionContext(IOGWorldStore& Store,const FOGIndividualActionChoice&
     Context.Bindings.Add(TEXT("effect_authority"),Authority);
     return Condition(Store,Action.AuthorityRequirementsJson,Context,Allowed,Error);
 }
-bool Targets(IOGWorldStore& Store,const FOGIndividualActionChoice& Choice,const FOGStrategicRuleContext& Context,
-    TArray<FOGEntityId>& Out,FString& Error)
+// Predicates append top-level evidence and selected actions add facts. Sharing
+// these two objects would record a rejected candidate's private observations
+// in another candidate's outcome (and change the offline assessment).
+FOGStrategicRuleContext DecisionContext(const FOGStrategicRuleContext& Base)
 {
-    Out.Reset();
-    if (Choice.TargetSelection==TEXT("self")) Out.Add(Context.ActorId);
-    else if (Choice.TargetSelection==TEXT("binding"))
-    { const auto Target=FOGStrategicRuleExecution::ResolveEntity(Choice.TargetBinding.ToString(),Context); if (Target.IsValid()) Out.Add(Target); }
-    else if (Choice.TargetSelection==TEXT("known"))
+    auto Copy=Base;
+    Copy.Facts=MakeShared<FJsonObject>(); Copy.Evidence=MakeShared<FJsonObject>();
+    if (Base.Facts) Copy.Facts->Values=Base.Facts->Values;
+    if (Base.Evidence) Copy.Evidence->Values=Base.Evidence->Values;
+    return Copy;
+}
+
+// Candidate enumeration is read-only. Keep one storage page and one winner,
+// not the complete population, all of its Knowledge or a growing dedup set.
+// Different witnessed facts for the same target are idempotent under the
+// total choice order below. Page size is a work window, not a population cap.
+bool VisitTargets(IOGWorldStore& Store,const FOGIndividualActionChoice& Choice,const FOGStrategicRuleContext& Context,
+    TFunctionRef<bool(const FOGEntityId&)> Visit,FString& Error)
+{
+    constexpr int32 PageSize=128;
+    if (Choice.TargetSelection==TEXT("self")) return Visit(Context.ActorId);
+    if (Choice.TargetSelection==TEXT("binding"))
     {
-        TArray<FOGKnowledgeFactRecord> Knowledge;
-        if (!Store.ListKnowledgeFactsByOwner(Context.ActorId,Knowledge,Error)) return false;
-        for (const auto& Fact:Knowledge)
-        {
-            bool Visible=false;
-            if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Context.WorldTick,Visible,Error)) return false;
-            if (Visible && Fact.SubjectEntityId.IsValid() && (Choice.KnowledgeFactKeys.IsEmpty() || Choice.KnowledgeFactKeys.Contains(Fact.FactKey)))
-                Out.AddUnique(Fact.SubjectEntityId);
-        }
+        const auto Target=FOGStrategicRuleExecution::ResolveEntity(Choice.TargetBinding.ToString(),Context);
+        return !Target.IsValid() || Visit(Target);
     }
-    else if (Choice.TargetSelection==TEXT("nearby"))
+    if (Choice.TargetSelection==TEXT("known"))
+    {
+        FOGKnowledgeFactCursor After;
+        do
+        {
+            TArray<FOGKnowledgeFactPageEntry> Page; FOGKnowledgeFactCursor Next;
+            if (!Store.ListKnowledgeFactsPage(Context.ActorId,Context.WorldTick,PageSize,After,Page,Next,Error)) return false;
+            for (const auto& Entry:Page)
+            {
+                const auto& Fact=Entry.Fact;
+                if (Fact.OwnerEntityId!=Context.ActorId)
+                { Error=TEXT("Knowledge discovery crossed an individual's evidence boundary."); return false; }
+                if (!Fact.SubjectEntityId.IsValid() || (!Choice.KnowledgeFactKeys.IsEmpty() && !Choice.KnowledgeFactKeys.Contains(Fact.FactKey))) continue;
+                bool Visible=false;
+                if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Context.WorldTick,Visible,Error)) return false;
+                if (Visible && !Visit(Fact.SubjectEntityId)) return false;
+            }
+            if (Next.IsValid() && (Page.IsEmpty() || !Next.Follows(After) || !(Next==Page.Last().Cursor)))
+            { Error=TEXT("Known individual target discovery did not advance."); return false; }
+            After=Next;
+        } while (After.IsValid());
+        return true;
+    }
+    if (Choice.TargetSelection==TEXT("nearby"))
     {
         if (!Context.LocationId.IsValid()) return true;
-        TArray<FOGEntityId> Candidates;
-        if (!Store.ListEntityIdsByKind(Choice.TargetEntityKind,Candidates,Error)) return false;
-        for (const auto& Entity:Candidates)
+        FOGEntityId After;
+        do
         {
-            bool Found=false; FOGWorldPresenceRecord Presence;
-            if (!Store.TryReadWorldPresence(Entity,Found,Presence,Error)) return false;
-            if (Found && Presence.UpdatedWorldTick<=Context.WorldTick && Presence.LocationId==Context.LocationId) Out.AddUnique(Entity);
-        }
+            TArray<FOGEntityId> Page; FOGEntityId Next;
+            if (!Store.ListEntityIdsByKindPage(Choice.TargetEntityKind,After,PageSize,Page,Next,Error)) return false;
+            for (const auto& Entity:Page)
+            {
+                bool Found=false; FOGWorldPresenceRecord Presence;
+                if (!Store.TryReadWorldPresence(Entity,Found,Presence,Error)) return false;
+                if (Found && Presence.UpdatedWorldTick<=Context.WorldTick && Presence.LocationId==Context.LocationId && !Visit(Entity)) return false;
+            }
+            if (Next.IsValid() && (Page.IsEmpty() || Next!=Page.Last() || (After.IsValid() && Next.ToString()<=After.ToString())))
+            { Error=TEXT("Nearby individual target discovery did not advance."); return false; }
+            After=Next;
+        } while (After.IsValid());
+        return true;
     }
-    else { Error=TEXT("Individual target discovery has no installed executor."); return false; }
-    Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-    for (int32 Index=Out.Num()-1;Index>=0;--Index)
-    {
-        bool Found=false; FName Kind; FString Json; int64 Revision=0;
-        if (!Store.TryReadEntity(Out[Index],Found,Kind,Json,Revision,Error)) return false;
-        if (!Found || (!Choice.TargetEntityKind.IsNone() && Kind!=Choice.TargetEntityKind)) { Out.RemoveAt(Index); continue; }
-        auto Specific=Context; Specific.TargetId=Out[Index]; bool Perceived=false;
-        if (!Condition(Store,Choice.PerceptionRequirementsJson,Specific,Perceived,Error)) return false;
-        if (!Perceived) Out.RemoveAt(Index);
-    }
-    return true;
+    Error=TEXT("Individual target discovery has no installed executor."); return false;
 }
 FString AttemptKey(FName Objective,FName Action,const FOGEntityId& Target)
 { return Objective.ToString()+TEXT("|")+Action.ToString()+TEXT("|")+Target.ToString(); }
@@ -263,41 +312,48 @@ bool SelectChoice(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& De
     {
         const auto& Goal=Definition.Objectives[GoalIndex]; FString Status;
         if (Goals->TryGetStringField(Goal.ObjectiveId.ToString(),Status) && (Status==TEXT("fulfilled") || Status==TEXT("abandoned"))) continue;
-        bool Eligible=false;
-        bool Finished=false,Abandoned=false;
-        if (!Condition(Store,Goal.FulfillmentRequirementsJson,Context,Finished,Error) ||
-            !Condition(Store,Goal.AbandonRequirementsJson,Context,Abandoned,Error)) return false;
+        auto Motivation=DecisionContext(Context);
+        bool Eligible=false,Finished=false,Abandoned=false;
+        if (!Condition(Store,Goal.FulfillmentRequirementsJson,Motivation,Finished,Error) ||
+            !Condition(Store,Goal.AbandonRequirementsJson,Motivation,Abandoned,Error)) return false;
         if (Finished || Abandoned) continue;
-        if (!Condition(Store,Goal.ActivationRequirementsJson,Context,Eligible,Error)) return false;
+        if (!Condition(Store,Goal.ActivationRequirementsJson,Motivation,Eligible,Error)) return false;
         if (!Eligible) continue;
         for (int32 ActionIndex=0;ActionIndex<Goal.Actions.Num();++ActionIndex)
         {
             const auto& Action=Goal.Actions[ActionIndex];
             if (Action.bRequiresUnassignedActor && !Unassigned) continue;
-            TArray<FOGEntityId> Candidates;
-            if (!Targets(Store,Action,Context,Candidates,Error)) return false;
-            for (const auto& Target:Candidates)
+            const auto Consider=[&](const FOGEntityId& Target)->bool
             {
                 const TSharedPtr<FJsonObject>* Previous=nullptr;
                 if (Attempts->TryGetObjectField(AttemptKey(Goal.ObjectiveId,Action.ActionId,Target),Previous))
                 {
                     int64 Completed=0;
-                    if (!Action.bRepeatable) continue;
+                    if (!Action.bRepeatable) return true;
                     if (!Tick(*Previous,TEXT("completed_tick"),Completed,Error)) return false;
-                    if (Completed>MAX_int64-Action.RepeatCooldownTicks || Context.WorldTick<Completed+Action.RepeatCooldownTicks) continue;
+                    if (Completed>MAX_int64-Action.RepeatCooldownTicks || Context.WorldTick<Completed+Action.RepeatCooldownTicks) return true;
                 }
-                auto Specific=Context; Specific.TargetId=Target;
-                if (!Condition(Store,Action.RequirementsJson,Specific,Eligible,Error)) return false;
-                if (Eligible && !AuthoredActionContext(Store,Action,Specific,Eligible,Error)) return false;
-                if (!Eligible) continue;
+                bool Found=false; FName Kind; FString Json; int64 Revision=0;
+                if (!Store.TryReadEntity(Target,Found,Kind,Json,Revision,Error)) return false;
+                if (!Found || (!Action.TargetEntityKind.IsNone() && Kind!=Action.TargetEntityKind)) return true;
+                auto Specific=DecisionContext(Motivation); Specific.TargetId=Target;
+                Specific.Bindings.Add(TEXT("target"),Target);
+                bool Allowed=false;
+                if (!Condition(Store,Action.PerceptionRequirementsJson,Specific,Allowed,Error)) return false;
+                if (Allowed && !Condition(Store,Action.RequirementsJson,Specific,Allowed,Error)) return false;
+                if (Allowed && !AuthoredActionContext(Store,Action,Specific,Allowed,Error)) return false;
+                if (!Allowed) return true;
                 bool Better=Out.Objective==INDEX_NONE;
                 if (!Better)
                 {
                     const auto& CurrentGoal=Definition.Objectives[Out.Objective]; const auto& CurrentAction=CurrentGoal.Actions[Out.Action];
-                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority && Action.Priority>CurrentAction.Priority);
+                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority && Action.Priority>CurrentAction.Priority) ||
+                        (GoalIndex==Out.Objective && ActionIndex==Out.Action && Target.ToString()<Out.Target.ToString());
                 }
                 if (Better) { Out.Objective=GoalIndex; Out.Action=ActionIndex; Out.Target=Target; Out.Context=MoveTemp(Specific); }
-            }
+                return true;
+            };
+            if (!VisitTargets(Store,Action,Motivation,Consider,Error)) return false;
         }
     }
     return true;
@@ -428,23 +484,23 @@ bool FOGIndividualAutonomyService::BeginProfile(const FOGEntityId& Individual,co
         !Definition->ValidateResolvedReferences([&](FName System,const FOGContentId& Id){return Library->Resolve(System,Id);},Error)) return false;
     TSharedPtr<FJsonObject> Bindings;
     if (!UOGDefinitionLibrary::ValidateUnambiguousJson(BindingsJson,Error) || !Parse(BindingsJson,Bindings,Error)) return false;
-    const TSet<FString> Reserved={TEXT("actor"),TEXT("subject"),TEXT("individual"),TEXT("owner"),TEXT("issuer"),TEXT("cause"),TEXT("action_request"),TEXT("action_completion"),TEXT("action_target"),TEXT("effect_authority"),TEXT("observed_receipt"),TEXT("source_primary")};
-    for (const auto& Pair:Bindings->Values)
-    {
-        FString Text; FGuid Value;
-        if (Reserved.Contains(Pair.Key) || Pair.Key.StartsWith(TEXT("effect_")) || !Pair.Value->TryGetString(Text) || !FGuid::Parse(Text,Value) || !Value.IsValid())
-        { Error=TEXT("Objective bindings must name actual entities without replacing canonical authority bindings."); return false; }
-    }
+    TMap<FName,FOGEntityId> Named;
+    if (!ProfileBindings(Bindings,Named,Error)) return false;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     const auto Runtime=RuntimeIdFor(Individual); bool Found=false; FName Kind; FString Existing; int64 Revision=0;
     if (!Store.TryReadEntity(Runtime,Found,Kind,Existing,Revision,Error)) return false;
     if (Found)
     {
-        TSharedPtr<FJsonObject> Previous;
-        if (Kind!=TEXT("individual_autonomy") || !Parse(Existing,Previous,Error) || Id(Previous,TEXT("actor_id"))!=Individual ||
-            Previous->GetStringField(TEXT("definition_id"))!=DefinitionId.ToString())
-        { Error=TEXT("An existing individual objective profile cannot be replaced by an unrelated request."); return false; }
+        TSharedPtr<FJsonObject> Previous; int64 Created=0,Updated=0;
+        UOGIndividualAutonomyDefinition* Admitted=nullptr;
+        if (!ReadProfile(Store,Runtime,Previous,Created,Admitted,Error,Host)) return false;
+        const TSharedPtr<FJsonObject>* PreviousBindings=nullptr; TMap<FName,FOGEntityId> Enrolled;
+        if (!Previous->TryGetObjectField(TEXT("bindings"),PreviousBindings) || !ProfileBindings(*PreviousBindings,Enrolled,Error) ||
+            !Tick(Previous,TEXT("updated_tick"),Updated,Error) || At<Updated || Previous->GetStringField(TEXT("definition_id"))!=DefinitionId.ToString() ||
+            Id(Previous,TEXT("actor_id"))!=Individual || Id(Previous,TEXT("initiator_id"))!=Initiator ||
+            Id(Previous,TEXT("cause_event_id"))!=CauseEvent || !Named.OrderIndependentCompareEqual(Enrolled))
+        { Error=TEXT("Only the exact original enrollment may reopen this individual's admitted objectives."); return false; }
         if (!Store.CommitTransaction(Error)) return false; Committed=true; OutRuntimeId=Runtime; return true;
     }
     FOGWorldEvent Cause;
@@ -517,7 +573,8 @@ bool CurrentStep(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& Def
     { Error=TEXT("The individual's current action is not part of its admitted objective source."); return false; }
     const auto& Action=Definition.Objectives[Goal].Actions[Choice];
     Out.Choice.Objective=Goal; Out.Choice.Action=Choice; Out.Choice.Target=Id(State,TEXT("target_id"));
-    Out.Choice.Context=Base; Out.Choice.Context.TargetId=Out.Choice.Target;
+    Out.Choice.Context=DecisionContext(Base); Out.Choice.Context.TargetId=Out.Choice.Target;
+    Out.Choice.Context.Bindings.Add(TEXT("target"),Out.Choice.Target);
     bool Continue=false,Abort=false,Complete=false,Authority=false;
     if (!Condition(Store,Action.ContinuationRequirementsJson,Out.Choice.Context,Continue,Error) ||
         !Condition(Store,Action.AbortRequirementsJson,Out.Choice.Context,Abort,Error) ||
@@ -616,10 +673,11 @@ bool UpdateObjectives(IOGWorldStore& Store,const FOGEntityId& Runtime,const UOGI
     {
         FString Previous; Goals->TryGetStringField(Goal.ObjectiveId.ToString(),Previous);
         if (Previous==TEXT("fulfilled") || Previous==TEXT("abandoned")) continue;
+        auto ObjectiveContext=DecisionContext(Context);
         bool Fulfilled=false,Abandoned=false,Active=false;
-        if (!Condition(Store,Goal.FulfillmentRequirementsJson,Context,Fulfilled,Error) ||
-            !Condition(Store,Goal.AbandonRequirementsJson,Context,Abandoned,Error) ||
-            !Condition(Store,Goal.ActivationRequirementsJson,Context,Active,Error)) return false;
+        if (!Condition(Store,Goal.FulfillmentRequirementsJson,ObjectiveContext,Fulfilled,Error) ||
+            !Condition(Store,Goal.AbandonRequirementsJson,ObjectiveContext,Abandoned,Error) ||
+            !Condition(Store,Goal.ActivationRequirementsJson,ObjectiveContext,Active,Error)) return false;
         const FString Current=Fulfilled ? TEXT("fulfilled") : Abandoned ? TEXT("abandoned") : Active ? TEXT("active") : TEXT("dormant");
         if (Current==Previous) continue;
         Goals->SetStringField(Goal.ObjectiveId.ToString(),Current);
@@ -668,7 +726,7 @@ bool FOGIndividualAutonomyService::Advance(const FOGEntityId& Runtime,int64 At,b
     if (!ReadProfile(Store,Runtime,State,Created,Definition,Error,Host) || !Tick(State,TEXT("updated_tick"),Updated,Error) ||
         !Tick(State,TEXT("next_due_tick"),Due,Error) || !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
     if (At<Updated || Sequence==MAX_int64) { Error=TEXT("Individual action progression cannot reverse chronology or exhaust its history identity."); return false; }
-    if (Due>=0 && At<Due)
+    if (Due<0 || At<Due)
     { OutNextDue=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     FOGStrategicRuleContext Context; bool CanAct=false;
     if (!IndividualContext(Store,Runtime,State,At,Offline,Context,CanAct,Error,Host) ||
