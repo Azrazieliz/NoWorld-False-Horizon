@@ -228,6 +228,10 @@ void UOGGate12NativeRulerWidget::ClearExternalContentReview()
 {
     // Dismissal is not a deletion decision. An interrupted picker may still
     // be publishing, and this name alone says nothing about file ownership.
+#if PLATFORM_ANDROID
+    if (ContentRepair) ContentRepair->Dismiss();
+#endif
+    ContentRepair.Reset();
     if (PendingContentTransferPath==ExternalContentStage) PendingContentTransferPath.Reset();
     ExternalContentStage.Reset(); ExternalContentSource.Reset(); bExternalContentReview=false;
 }
@@ -248,6 +252,7 @@ void UOGGate12NativeRulerWidget::ClearContentPackageReview()
 
 void UOGGate12NativeRulerWidget::SuspendContentDeliveryReview()
 {
+    if (ContentRepair) ClearExternalContentReview();
     ContentStorage.Reset();
 #if PLATFORM_ANDROID
     // Drop the authorization context even when a synchronous callback
@@ -447,14 +452,27 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             {
                 AddMessage(Rows,TEXT("Choose an archive containing this exact previously installed revision. It must match the original authenticated content. A different file cannot replace it."),17,ContentMuted);
 #if PLATFORM_ANDROID
-                AddAction(Rows,ExternalContentStage.IsEmpty()?TEXT("CHOOSE FILE"):TEXT("CHOOSE ANOTHER FILE"),TEXT("package/pick-external/")+RetainedContentReviewToken.ToString());
-                if (!ExternalContentStage.IsEmpty())
+                if (ContentRepair && ContentRepair->PreparingInstall())
                 {
-                    const FString Problem=ImportProblem(ExternalContentStage);
-                    if (!Problem.IsEmpty()) AddMessage(Rows,Problem,16,ContentWarning);
-                    else AddMessage(Rows,FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage)?
-                        TEXT("File received. Verify and install it."):TEXT("Complete the file selection in Android Files, then verify the received file."),16,ContentMuted);
-                    AddAction(Rows,TEXT("VERIFY RECEIVED FILE"),TEXT("package/confirm-external/")+RetainedContentReviewToken.ToString());
+                    AddMessage(Rows,TEXT("Checking the archive and preparing an exact copy. Going back stops the repair and keeps the draft."),16,ContentMuted);
+                }
+                else if (ContentRepair)
+                {
+                    const bool bPicking=!PendingContentTransferPath.IsEmpty();
+                    AddAction(Rows,ExternalContentStage.IsEmpty()?TEXT("CHOOSE FILE"):TEXT("CHOOSE ANOTHER FILE"),
+                        TEXT("package/pick-external/")+RetainedContentReviewToken.ToString(),!bPicking);
+                    if (!ExternalContentStage.IsEmpty())
+                    {
+                        const bool bSaved=ContentRepair->IsRecoveredDraft(ExternalContentStage);
+                        const bool bReceived=!bPicking && (bSaved || FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage));
+                        const FString Problem=bSaved?FString():ImportProblem(ExternalContentStage);
+                        if (!Problem.IsEmpty()) AddMessage(Rows,Problem,16,ContentWarning);
+                        else if (bSaved) AddMessage(Rows,TEXT("An earlier repair draft was found. Its contents still need to be verified."),16,ContentMuted);
+                        else AddMessage(Rows,bReceived?TEXT("File received. After successful replacement the temporary copy can be removed. Your original stays in Android Files."):
+                            TEXT("Complete the file selection in Android Files, then verify the received file."),16,ContentMuted);
+                        AddAction(Rows,bSaved?TEXT("VERIFY AND REPAIR FROM SAVED DRAFT"):TEXT("VERIFY AND REPAIR FROM FILE"),
+                            TEXT("package/confirm-external/")+RetainedContentReviewToken.ToString(),bReceived);
+                    }
                 }
 #else
                 auto* Path=WidgetTree->ConstructWidget<UEditableTextBox>();
@@ -848,13 +866,37 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
 {
 #if PLATFORM_ANDROID
     const auto Application=ContentDeliveryApplication;
-    if (Application && Application->Suspended()) return;
+    if ((Application && Application->Suspended()) || (ContentRepair && ContentRepair->Suspended())) return;
     if (ContentStorage && ContentStorage->Pump(!PendingContentTransferPath.IsEmpty() ||
-        (Application && Application->PreparingInstall()) || (ContentDeliverySet && ContentDeliverySet->IsInstalling())))
+        (Application && Application->PreparingInstall()) || (ContentRepair && ContentRepair->PreparingInstall()) ||
+        (ContentDeliverySet && ContentDeliverySet->IsInstalling())))
     {
         // A storage read never rebuilds the page or steals input focus.
         if (auto* Summary=ContentPackageSummary.Get(); Summary && !ContentStorage->BaseCaption.IsEmpty())
             SetContentStorageCaption(*Summary,*ContentStorage);
+    }
+    if (ContentRepair && !bContentPackageCommandInFlight)
+    {
+        if (ContentRepair->ConsumeRepairInterruption())
+        {
+            RetainedContentReviewToken=FGuid::NewGuid();
+            ContentPackageFeedback=TEXT("Repair stopped. Review the saved file again to continue.");
+            RebuildContentPackageRows();
+            return;
+        }
+        if (ContentRepair->InstallReadbackReady())
+        {
+            auto* Instance=GetGameInstance();
+            auto* Session=Instance?Instance->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+            if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=ContentPackageRulerId ||
+                !bExternalContentReview || !RetainedContentTarget.IsValid() || !RetainedContentReviewToken.IsValid() ||
+                !RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice))
+            { ClearContentPackageReview(); return; }
+            // Only a previously confirmed, token-bound operation can arrive
+            // here. Re-enter the same current selection and receipt checks.
+            HandleContentPackageAction(TEXT("package/confirm-external/")+RetainedContentReviewToken.ToString(),*Session);
+            return;
+        }
     }
     if (Application && !bContentPackageCommandInFlight && !ContentDeliveryStage.IsEmpty() &&
         !ContentDeliveryDiscardToken.IsValid() && PendingContentTransferPath.IsEmpty())
@@ -1130,26 +1172,44 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         }
         if (!RetainedContentReviewToken.IsValid() || !RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice)) return;
         const FString Token=RetainedContentReviewToken.ToString();
-        if (Action==TEXT("package/external-review/")+Token)
-        { ClearExternalContentReview(); bExternalContentReview=true; RetainedContentReviewToken=FGuid::NewGuid(); RebuildContentPackageRows(); return; }
+        if (!bExternalContentReview && Action==TEXT("package/external-review/")+Token)
+        {
+#if PLATFORM_ANDROID
+            if ((ContentDeliveryApplication && ContentDeliveryApplication->PreparingInstall()) ||
+                (ContentDeliverySet && (ContentDeliverySet->IsInstalling() || ContentDeliverySet->IsReviewing())) ||
+                DeliveryTransferPending())
+            { ContentPackageFeedback=TEXT("Finish the current transfer before repairing another version."); RebuildContentPackageRows(); return; }
+#endif
+            ClearExternalContentReview();
+            bExternalContentReview=true;
+            RetainedContentReviewToken=FGuid::NewGuid();
+#if PLATFORM_ANDROID
+            ContentRepair=MakeShared<FOGDeliveryApplicationReview>(FSimpleDelegate());
+            ContentRepair->SelectRepairDraft(RetainedContentTarget,RetainedContentChoices[PendingRetainedContentChoice],
+                false,ExternalContentStage);
+#endif
+            RebuildContentPackageRows();
+            return;
+        }
 #if PLATFORM_ANDROID
         if (bExternalContentReview && Action==TEXT("package/pick-external/")+Token)
         {
+            if (!ContentRepair || ContentRepair->Suspended() || ContentRepair->PreparingInstall()) return;
             FString Detail;
             const auto State=FOGAndroidBackupDocumentBridge::GetTransferState(Detail);
             if (State==TEXT("pending_import") || State==TEXT("pending_export"))
             { ContentPackageFeedback=TEXT("Finish the current file transfer first."); RebuildContentPackageRows(); return; }
-            const FString Root=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame/PackageIntake")));
-            auto& Files=IFileManager::Get();
-            const FString Digest=RetainedContentChoices[PendingRetainedContentChoice].ContentHash;
+            const auto& Choice=RetainedContentChoices[PendingRetainedContentChoice];
+            const FString Digest=Choice.ContentHash;
             if (!Digest.StartsWith(TEXT("sha256:"),ESearchCase::CaseSensitive) || Digest.Len()!=71)
             { ContentPackageFeedback=TEXT("This revision lacks its original archive identity."); RebuildContentPackageRows(); return; }
             // A new selection cannot evict other interrupted repair drafts.
-            ExternalContentStage=FPaths::Combine(Root,TEXT("intake-")+FGuid::NewGuid().ToString()+TEXT(".pak"));
-            if ((!Files.MakeDirectory(*Root,true) && !Files.DirectoryExists(*Root)) ||
+            RetainedContentReviewToken=FGuid::NewGuid();
+            if (!ContentRepair->SelectRepairDraft(RetainedContentTarget,Choice,true,ExternalContentStage) ||
                 !FOGAndroidBackupDocumentBridge::LaunchImport(ExternalContentStage,Detail,Digest.RightChop(7)))
             {
-                ExternalContentStage.Reset();
+                ContentRepair->SelectRepairDraft(RetainedContentTarget,Choice,false,ExternalContentStage);
+                if (Detail.IsEmpty()) Detail=TEXT("A new temporary repair directory could not be created.");
                 ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Detail).ToString();
             }
             else
@@ -1173,8 +1233,13 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         if (bExternal)
         {
 #if PLATFORM_ANDROID
-            if (ExternalContentStage.IsEmpty() || !FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage))
+            if (!ContentRepair || ContentRepair->Suspended()) return;
+            if (ExternalContentStage.IsEmpty() || !PendingContentTransferPath.IsEmpty() || DeliveryTransferPending() ||
+                (!ContentRepair->IsRecoveredDraft(ExternalContentStage) &&
+                 !FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage)))
             {
+                ContentRepair->StopInstall();
+                RetainedContentReviewToken=FGuid::NewGuid();
                 ContentPackageFeedback=ImportProblem(ExternalContentStage);
                 if (ContentPackageFeedback.IsEmpty())
                     ContentPackageFeedback=TEXT("No completed file selection yet. Choose the exact archive and try again.");
@@ -1189,14 +1254,31 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         }
         const auto Choice=RetainedContentChoices[PendingRetainedContentChoice];
         const auto Target=RetainedContentTarget;
+        bool bReleased=true;
+#if PLATFORM_ANDROID
+        const auto Repair=ContentRepair;
+        if (bExternal && !Repair) return;
+        bool bPending=false;
+        const bool Restored=bExternal?Repair->AdvanceRepair(*Core,Target,Choice,Source,RetainedContentReviewToken,
+            bPending,bReleased,Failure):Core->RestorePlayerRetainedPackageRevision(Target,Choice,Failure);
+        if (bExternal && Repair!=ContentRepair) return;
+        if (bPending)
+        {
+            ContentPackageFeedback.Reset();
+            RebuildContentPackageRows();
+            return;
+        }
+#else
         const bool Restored=bExternal?Core->RepairPlayerRetainedPackageFile(Target,Choice,Source,Failure):
             Core->RestorePlayerRetainedPackageRevision(Target,Choice,Failure);
+#endif
         if (!IsValid(Core) || Core->GetWorldStore()!=Store || !IsValid(&Session) || Session.BoundRulerId!=ContentPackageRulerId ||
             Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4) return;
         if (Restored || !bExternal) ClearContentPackageReview();
         else RetainedContentReviewToken=FGuid::NewGuid(); // Same review may be retried, never replay a queued confirm.
         ContentPackageFeedback=Restored?TEXT("Retained version restored. Enable it when you are ready."):
             FOGNativeUiStyle::ActionFailure(TEXT("content"),Failure).ToString();
+        if (Restored && !bReleased) ContentPackageFeedback+=TEXT(" The temporary archive was kept.");
         if (Restored) RefreshFromCanonical(); else RefreshContentPackages();
         return;
     }

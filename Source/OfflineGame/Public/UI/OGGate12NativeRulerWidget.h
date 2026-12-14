@@ -314,6 +314,7 @@ private:
     TSharedPtr<FOGSignedDeliverySet> ContentDeliverySet;
     TSharedPtr<FOGDeliveryApplicationReview> ContentDeliveryApplication;
     TSharedPtr<FOGContentStorageReview> ContentStorage;
+    TSharedPtr<FOGDeliveryApplicationReview> ContentRepair;
     FString PendingCatalogReviewStage;
     int32 LastStagedMemberCount=INDEX_NONE;
     FString PendingContentTransferPath;

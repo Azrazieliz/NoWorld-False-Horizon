@@ -117,6 +117,9 @@ struct FOGDeliveryApplicationReview::FState
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Stop;
     TFuture<OGDeliveryApplication::FReadback> Worker;
     TSharedPtr<FOGAndroidDeliveryCopy> Install;
+    FString RepairDraft;
+    FGuid RepairToken;
+    bool bOwnsRepairDraft=false,bRepairInterrupted=false;
     FString Digest;
     bool bFailed=false;
     bool bRequested=false;
@@ -156,6 +159,7 @@ void FOGDeliveryApplicationReview::Dismiss()
 void FOGDeliveryApplicationReview::Interrupt()
 {
     const bool bRequested=State->bRequested;
+    if (State->RepairToken.IsValid()) State->bRepairInterrupted=true;
     Dismiss();
     State->bRequested=bRequested;
     State->OnInterrupted.ExecuteIfBound();
@@ -233,6 +237,63 @@ void FOGDeliveryApplicationReview::StopInstall()
 {
     if (State->Install) State->Install->Cancel();
     State->Install.Reset();
+    State->RepairToken.Invalidate();
+}
+
+bool FOGDeliveryApplicationReview::SelectRepairDraft(const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,
+    bool bCreate,FString& Path)
+{
+    check(IsInGameThread());
+    Path.Reset();
+    if (Suspended() || State->Install || State->bRequested || State->bRepairInterrupted) return false;
+    State->RepairDraft.Reset();
+    State->bOwnsRepairDraft=false;
+    if (!FOGAndroidDeliveryCopy::RepairDraft(Id,Choice,bCreate,Path)) return false;
+    State->RepairDraft=Path;
+    State->bOwnsRepairDraft=bCreate;
+    return true;
+}
+
+bool FOGDeliveryApplicationReview::IsRecoveredDraft(const FString& Source) const
+{
+    return !Source.IsEmpty() && !State->bOwnsRepairDraft &&
+        Source.Equals(State->RepairDraft,ESearchCase::CaseSensitive);
+}
+
+bool FOGDeliveryApplicationReview::ConsumeRepairInterruption()
+{
+    if (Suspended() || !State->bRepairInterrupted) return false;
+    State->bRepairInterrupted=false;
+    return true;
+}
+
+bool FOGDeliveryApplicationReview::AdvanceRepair(UOGGameCoreSubsystem& Core,const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Choice,const FString& Source,FGuid Token,
+    bool& bPending,bool& bReleased,FString& Error)
+{
+    check(IsInGameThread());
+    bPending=bReleased=false;
+    if (Suspended() || State->bRequested || State->bRepairInterrupted || !Token.IsValid() ||
+        Source.IsEmpty() || !Source.Equals(State->RepairDraft,ESearchCase::CaseSensitive))
+    { Error=TEXT("Review the selected archive again before repair."); return false; }
+    if (!State->Install)
+    {
+        State->Install=FOGAndroidDeliveryCopy::StartRepair(Core,Id,Choice,Source,Error);
+        bPending=State->Install.IsValid();
+        if (bPending) State->RepairToken=Token;
+        return bPending;
+    }
+    if (State->RepairToken!=Token || !State->Install->IsRetainedRepair())
+    { StopInstall(); Error=TEXT("The retained repair request changed."); return false; }
+    if (!State->Install->Ready()) { bPending=true; return true; }
+    const auto Approved=State->Install;
+    const bool bCommitted=Approved->CommitRepair(Core,Id,Choice,Source,State->bOwnsRepairDraft,bReleased,Error);
+    if (State->Install==Approved)
+    {
+        State->Install.Reset();
+        State->RepairToken.Invalidate();
+    }
+    return bCommitted;
 }
 
 bool FOGDeliveryApplicationReview::AdvanceInstall(UOGGameCoreSubsystem& Core,const FString& Envelope,

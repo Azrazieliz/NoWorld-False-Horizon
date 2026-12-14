@@ -9,6 +9,8 @@ class UOGGameCoreSubsystem;
 class FOGDeliveryApplicationReview;
 class FOGLocallyInstalledPackageProvider;
 struct FOGTrustedOptionalPackageInstall;
+struct FOGContentId;
+struct FOGPlayerRetainedRevision;
 
 /**
  * A single Android install's cancellable byte copy, never a package
@@ -24,6 +26,14 @@ class FOGAndroidDeliveryCopy final
     TSharedPtr<FData,ESPMode::ThreadSafe> Data;
     TFuture<bool> Worker;
     static TSharedPtr<FOGAndroidDeliveryCopy> Start(const FString& Envelope,const FString& Source,FString& Error);
+    static bool RepairDraft(const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,
+        bool bCreate,FString& Path);
+    static TSharedPtr<FOGAndroidDeliveryCopy> StartRepair(const UOGGameCoreSubsystem& Core,const FOGContentId& Id,
+        const FOGPlayerRetainedRevision& Choice,const FString& Source,FString& Error);
+    bool Launch(FString& Error);
+    bool CommitRepair(UOGGameCoreSubsystem& Core,const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,
+        const FString& Source,bool bOwnsDraft,bool& bReleased,FString& Error);
+    bool IsRetainedRepair() const;
     bool Ready() const;
     void Cancel();
     bool Commit(UOGGameCoreSubsystem& Core,const FString& Envelope,const FString& Source,

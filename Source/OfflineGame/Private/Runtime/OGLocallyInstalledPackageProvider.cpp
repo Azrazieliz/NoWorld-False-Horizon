@@ -1753,6 +1753,10 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (HasConflictingRetainedVersion(Root,ReceiptIdentity))
     { Error=TEXT("A different artifact requires a new native package revision, including after rollback."); return false; }
     const bool bRepairExistingReceipt=IFileManager::Get().FileExists(*ReceiptFile(Root,ReceiptIdentity));
+#if PLATFORM_ANDROID
+    if (Copy && Copy->IsRetainedRepair() && !bRepairExistingReceipt)
+    { Error=TEXT("The exact local receipt changed during repair. No installation was made."); return false; }
+#endif
     FString OriginalReceiptJson,RepairPreviousPath,RepairPreviousRoot;
     if (bRepairExistingReceipt)
     {

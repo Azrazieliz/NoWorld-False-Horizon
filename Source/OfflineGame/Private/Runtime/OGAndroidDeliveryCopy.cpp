@@ -5,6 +5,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGManagedCopySpace.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "Runtime/OGSignedDeliverySet.h"
 #include "Async/Async.h"
 #include "HAL/FileManager.h"
@@ -18,6 +19,7 @@
 
 #include <cerrno>
 #include <cstdlib>
+#include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
@@ -166,9 +168,30 @@ struct FFile
     }
 };
 
-bool SameDecision(const FOGTrustedOptionalPackageInstall& A,const FOGTrustedOptionalPackageInstall& B)
+bool RepairKey(const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,FString& Out)
 {
-    return A.bAuthenticatedDelivery && B.bAuthenticatedDelivery && A.PackageId==B.PackageId &&
+    if (!Id.IsValid() || Choice.Version<=0 || Choice.ContentHash.Len()!=71 ||
+        !Choice.ContentHash.StartsWith(TEXT("sha256:"),ESearchCase::CaseSensitive)) return false;
+    for (int32 I=7;I<Choice.ContentHash.Len();++I)
+        if (!FChar::IsHexDigit(Choice.ContentHash[I])) return false;
+    // A locator only. Neither staging nor the signed-install path takes
+    // package authority from this key or the corresponding directory.
+    return Key(TEXT("noworld.repair-draft/1|")+Id.ToString()+TEXT("|")+
+        FString::FromInt(Choice.Version)+TEXT("|")+Choice.ContentHash.ToLower(),Out);
+}
+
+bool RepairParent(const FString& KeyString,bool bCreate,FDirectory& Parent)
+{
+    return Parent.Bind(FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()),
+        FPaths::Combine(TEXT("OfflineGame"),TEXT("PackageIntake"),TEXT("repair-")+KeyString),bCreate);
+}
+
+bool SameDecision(const FOGTrustedOptionalPackageInstall& A,const FOGTrustedOptionalPackageInstall& B,
+    bool bRetainedRepair)
+{
+    const bool bSignedDelivery=!bRetainedRepair;
+    return A.bAuthenticatedDelivery==bSignedDelivery && B.bAuthenticatedDelivery==bSignedDelivery &&
+        A.PackageId==B.PackageId &&
         A.Version==B.Version && A.MountOrder==B.MountOrder && Same(A.Sha256,B.Sha256) &&
         Same(A.ManifestJson,B.ManifestJson) && A.PreviousVersion==B.PreviousVersion &&
         Same(A.PreviousSha256,B.PreviousSha256) && Same(A.PreviousManifestSha256,B.PreviousManifestSha256);
@@ -182,6 +205,7 @@ struct FOGAndroidDeliveryCopy::FData
     OGAndroidDelivery::FFile Source,Candidate;
     FThreadSafeBool Stop=false;
     bool bClaimed=false,bOwnsCandidate=false,bKeepCandidate=false;
+    bool bRetainedRepair=false;
     bool bSourceVerified=false,bCandidateVerified=false;
 
     ~FData()
@@ -255,13 +279,13 @@ struct FOGAndroidDeliveryCopy::FData
         // Android storage layers do not all support directory fsync. An I/O
         // failure on one that does must not be reported as a durable copy.
         if (::fsync(Directory)!=0 && errno!=EINVAL && errno!=ENOTSUP) return false;
-        return Candidate.Verify(Expected.Sha256,Stop);
+        return Candidate.Verify(Expected.Sha256.ToLower(),Stop);
     }
 
     bool Prepare()
     {
-        if (!Source.Verify(Expected.Sha256,Stop))
-        { Failure=TEXT("The staged content differs from its signed delivery."); return false; }
+        if (!Source.Verify(Expected.Sha256.ToLower(),Stop))
+        { Failure=TEXT("The staged content differs from its authorized revision."); return false; }
         bSourceVerified=true;
         // A verified, previously committed revision may need no copy at all.
         // Leave that decision to canonical reconciliation even on disk-full.
@@ -286,7 +310,7 @@ struct FOGAndroidDeliveryCopy::FData
             OGAndroidDelivery::FFile Retained;
             Retained.Bind(Existing);
             if (!Retained.Capture() || Retained.Stamp.st_size!=Source.Stamp.st_size ||
-                !Retained.Verify(Expected.Sha256,Stop)) continue;
+                !Retained.Verify(Expected.Sha256.ToLower(),Stop)) continue;
             Candidate=MoveTemp(Retained);
             bCandidateVerified=true;
             return !Stop && Source.Current();
@@ -308,19 +332,95 @@ TSharedPtr<FOGAndroidDeliveryCopy> FOGAndroidDeliveryCopy::Start(const FString& 
         !Task->Expected.bAuthenticatedDelivery || !OGAndroidDelivery::Key(Envelope,Task->EnvelopeKey) ||
         !Stage.Stage(Source))
     { if (Error.IsEmpty()) Error=TEXT("The delivery is not in the active app-owned staging area."); return nullptr; }
-    Task->Root=FOGLocallyInstalledPackageProvider::DefaultRoot();
     Task->Source.Bind(Stage);
+    if (!Work->Launch(Error)) return nullptr;
+    return Work;
+}
+
+bool FOGAndroidDeliveryCopy::RepairDraft(const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,
+    bool bCreate,FString& Path)
+{
+    check(IsInGameThread());
+    Path.Reset();
+    FString Key;
+    OGAndroidDelivery::FDirectory Parent;
+    if (!OGAndroidDelivery::RepairKey(Id,Choice,Key) ||
+        !OGAndroidDelivery::RepairParent(Key,bCreate,Parent)) return false;
+    if (bCreate)
+    {
+        OGAndroidDelivery::FDirectory Slot;
+        if (!Slot.Child(Parent,FGuid::NewGuid().ToString(EGuidFormats::Digits).ToLower(),true)) return false;
+        Path=FPaths::Combine(Slot.Logical,TEXT("content.pak"));
+        return true;
+    }
+
+    // Enumerate only this revision's generated slots. Previous loose files,
+    // incomplete .pending streams and unknown names are not candidates.
+    const int Directory=::open(TCHAR_TO_UTF8(*Parent.Physical),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (Directory<0) return false;
+    DIR* Entries=::fdopendir(Directory);
+    if (!Entries) { ::close(Directory); return false; }
+    ON_SCOPE_EXIT { ::closedir(Entries); };
+    struct timespec Latest{};
+    for (;;)
+    {
+        errno=0;
+        const auto* Entry=::readdir(Entries);
+        if (!Entry)
+        {
+            if (errno) { Path.Reset(); return false; }
+            return !Path.IsEmpty();
+        }
+        OGAndroidDelivery::FDirectory Slot;
+        if (!Slot.Child(Parent,UTF8_TO_TCHAR(Entry->d_name),false)) continue;
+        OGAndroidDelivery::FFile File;
+        File.Bind(Slot);
+        if (!File.Capture()) continue;
+        const auto& Time=File.Stamp.st_mtim;
+        if (Path.IsEmpty() || Time.tv_sec>Latest.tv_sec || (Time.tv_sec==Latest.tv_sec &&
+            (Time.tv_nsec>Latest.tv_nsec || (Time.tv_nsec==Latest.tv_nsec && File.Logical<Path))))
+        { Latest=Time; Path=File.Logical; }
+    }
+}
+
+TSharedPtr<FOGAndroidDeliveryCopy> FOGAndroidDeliveryCopy::StartRepair(const UOGGameCoreSubsystem& Core,
+    const FOGContentId& Id,const FOGPlayerRetainedRevision& Choice,const FString& Source,FString& Error)
+{
+    check(IsInGameThread());
+    auto Work=MakeShared<FOGAndroidDeliveryCopy>();
+    Work->Data=MakeShared<FData,ESPMode::ThreadSafe>();
+    const auto Task=Work->Data;
+    OGAndroidDelivery::FDirectory Parent,Slot;
+    if (!Core.ResolvePlayerRetainedRepair(Id,Choice,Task->Expected,Error) ||
+        Task->Expected.bAuthenticatedDelivery || Task->Expected.PackageId!=Id || Task->Expected.Version!=Choice.Version ||
+        !Choice.ContentHash.Equals(TEXT("sha256:")+Task->Expected.Sha256,ESearchCase::CaseSensitive) ||
+        !OGAndroidDelivery::RepairKey(Id,Choice,Task->EnvelopeKey) ||
+        !OGAndroidDelivery::RepairParent(Task->EnvelopeKey,false,Parent) ||
+        !Slot.Child(Parent,FPaths::GetCleanFilename(FPaths::GetPath(Source)),false))
+    { if (Error.IsEmpty()) Error=TEXT("The retained repair source is no longer available."); return nullptr; }
+    Task->bRetainedRepair=true;
+    Task->Source.Bind(Slot);
+    if (!OGAndroidDelivery::Same(Source,Task->Source.Logical))
+    { Error=TEXT("The repair archive is outside this revision's temporary folder."); return nullptr; }
+    if (!Work->Launch(Error)) return nullptr;
+    return Work;
+}
+
+bool FOGAndroidDeliveryCopy::Launch(FString& Error)
+{
+    const auto Task=Data;
+    Task->Root=FOGLocallyInstalledPackageProvider::DefaultRoot();
     if (Task->Root.IsEmpty() || !Task->Source.Capture())
-    { Error=TEXT("The selected staged archive is unavailable."); return nullptr; }
+    { Error=TEXT("The selected staged archive is unavailable."); return false; }
     {
         FScopeLock Scope(&OGAndroidDelivery::ClaimLock);
         if (OGAndroidDelivery::InFlight.Contains(Task->EnvelopeKey))
-        { Error=TEXT("A previous copy is still closing. Try again after it stops."); return nullptr; }
+        { Error=TEXT("A previous copy is still closing. Try again after it stops."); return false; }
         OGAndroidDelivery::InFlight.Add(Task->EnvelopeKey);
         Task->bClaimed=true;
     }
-    Work->Worker=Async(EAsyncExecution::ThreadPool,[Task](){ return Task->Prepare(); });
-    return Work;
+    Worker=Async(EAsyncExecution::ThreadPool,[Task](){ return Task->Prepare(); });
+    return true;
 }
 
 FOGAndroidDeliveryCopy::~FOGAndroidDeliveryCopy() { Cancel(); }
@@ -333,13 +433,46 @@ bool FOGAndroidDeliveryCopy::Commit(UOGGameCoreSubsystem& Core,const FString& En
     check(IsInGameThread());
     FString Key;
     if (!Ready()) { Error=TEXT("The installation copy is still being checked."); return false; }
-    if (!Worker.Get() || !Data->bSourceVerified || Data->Stop ||
+    if (IsRetainedRepair() || !Worker.Get() || !Data->bSourceVerified || Data->Stop ||
         OGAndroidDelivery::Committing || !OGAndroidDelivery::Key(Envelope,Key) ||
         !OGAndroidDelivery::Same(Key,Data->EnvelopeKey) || !OGAndroidDelivery::Same(Source,Data->Source.Logical) ||
         !Data->Source.Current())
     { Error=Data->Failure.IsEmpty()?TEXT("The reviewed delivery changed or was interrupted."):Data->Failure; return false; }
     TGuardValue<FOGAndroidDeliveryCopy*> Scope(OGAndroidDelivery::Committing,this);
     return Core.InstallAuthenticatedOptionalPackage(Envelope,Source,Uri,Error);
+}
+
+bool FOGAndroidDeliveryCopy::IsRetainedRepair() const
+{ return Data && Data->bRetainedRepair; }
+
+bool FOGAndroidDeliveryCopy::CommitRepair(UOGGameCoreSubsystem& Core,const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Choice,const FString& Source,bool bOwnsDraft,bool& bReleased,FString& Error)
+{
+    check(IsInGameThread());
+    bReleased=false;
+    FString Key;
+    if (!Ready() || !IsRetainedRepair() || !Worker.Get() || !Data->bSourceVerified || Data->Stop ||
+        OGAndroidDelivery::Committing || !OGAndroidDelivery::RepairKey(Id,Choice,Key) ||
+        !OGAndroidDelivery::Same(Key,Data->EnvelopeKey) || !OGAndroidDelivery::Same(Source,Data->Source.Logical) ||
+        !Data->Source.Current())
+    { Error=Data->Failure.IsEmpty()?TEXT("The repair draft changed or was interrupted."):Data->Failure; return false; }
+    {
+        TGuardValue<FOGAndroidDeliveryCopy*> Scope(OGAndroidDelivery::Committing,this);
+        // The public repair command obtains the native decision again. The
+        // provider must match that exact decision, path and source witness.
+        if (!Core.RepairPlayerRetainedPackageFile(Id,Choice,Source,Error)) return false;
+    }
+    // Only retire a fresh draft after this exact independently checked
+    // destination was published. A retained reuse, old draft, ambiguous
+    // result or changed file keeps all copies. No recursive cleanup.
+    if (!Data->Stop && bOwnsDraft && Data->bKeepCandidate && Data->bCandidateVerified &&
+        Data->Candidate.Current() && !Data->Candidate.SameObject(Data->Source.Stamp) &&
+        Data->Source.Current() && ::unlink(TCHAR_TO_UTF8(*Data->Source.Physical))==0)
+    {
+        bReleased=true;
+        ::rmdir(TCHAR_TO_UTF8(*FPaths::GetPath(Data->Source.Physical)));
+    }
+    return true;
 }
 
 FOGAndroidDeliveryCopy* FOGAndroidDeliveryCopy::Current()
@@ -349,10 +482,10 @@ bool FOGAndroidDeliveryCopy::VerifiedSource(const FOGTrustedOptionalPackageInsta
     const FString& Source,FString& Hash,FString& Error) const
 {
     if (Current()!=this || Data->Stop || !Data->bSourceVerified ||
-        !OGAndroidDelivery::SameDecision(Expected,Data->Expected) || !OGAndroidDelivery::Same(Root,Data->Root) ||
+        !OGAndroidDelivery::SameDecision(Expected,Data->Expected,IsRetainedRepair()) || !OGAndroidDelivery::Same(Root,Data->Root) ||
         !OGAndroidDelivery::Same(Source,Data->Source.Logical) || !Data->Source.Current())
     { Error=TEXT("The signed archive or its installation authority changed."); return false; }
-    Hash=Data->Expected.Sha256;
+    Hash=Data->Expected.Sha256.ToLower();
     return true;
 }
 
