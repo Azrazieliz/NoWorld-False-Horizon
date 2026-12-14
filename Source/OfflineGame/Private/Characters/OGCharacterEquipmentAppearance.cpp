@@ -1,4 +1,8 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "OGCharacterVersionCandidate.h"
+#include "Progression/OGCharacterVersionMechanics.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 
 #include "Characters/OGCharacterConstitution.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -20,6 +24,35 @@ void RemoveAccessory(UStaticMeshComponent* Component)
     if (!IsValid(Component)) return;
     if (auto* Owner=Component->GetOwner()) Owner->RemoveInstanceComponent(Component);
     Component->DestroyComponent();
+}
+
+UStaticMeshComponent* PrepareAccessory(AActor* Owner,USkeletalMeshComponent* Parent,
+    const FOGCharacterEquipmentAppearance& Rule,UStaticMesh* Mesh)
+{
+    if (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || !IsValid(Parent) ||
+        !Parent->IsRegistered() || Parent->GetOwner()!=Owner || !Parent->DoesSocketExist(Rule.Socket) ||
+        !IsValid(Mesh) || Mesh->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString()) return nullptr;
+    auto* Component=NewObject<UStaticMeshComponent>(Owner,NAME_None,RF_Transient);
+    if (!Component) return nullptr;
+    Component->SetVisibility(false); Component->SetHiddenInGame(true);
+    Component->SetMobility(EComponentMobility::Movable);
+    Component->SetupAttachment(Parent,Rule.Socket);
+    Component->SetRelativeTransform(Rule.SocketTransform);
+    Component->SetStaticMesh(Mesh);
+    Component->SetCanEverAffectNavigation(false); Component->SetGenerateOverlapEvents(false);
+    Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Owner->AddInstanceComponent(Component);
+    Component->RegisterComponent();
+    if (!IsValid(Component) || !Component->IsRegistered())
+    { RemoveAccessory(Component); return nullptr; }
+    return Component;
+}
+
+bool EquipmentAppearanceMatches(const FOGCharacterEquipmentAppearance& Rule,const FOGContentId& Slot,
+    const FOGItemInstanceRecord& Item)
+{
+    return Rule.SlotId==Slot && Rule.ItemDefinitionId==Item.DefinitionId &&
+        Rule.RankId==Item.CurrentRankId && Rule.QualityId==Item.QualityId;
 }
 }
 
@@ -58,6 +91,134 @@ bool UOGCharacterAppearanceComponent::OwnsNativeAccessory(const USceneComponent*
 {
     return NativeEquipment && Component && NativeEquipment->Visible.ContainsByPredicate(
         [Component](const auto& Row){return Row.Component.Get()==Component;});
+}
+
+bool UOGCharacterAppearanceComponent::FVersionCandidate::PrepareAccessories(
+    const UOGCharacterAppearanceComponent& Previous,UOGGameCoreSubsystem& Core,
+    const FOGVersionMechanicsReview& Review,FString& Error)
+{
+    if (!IsIntact(Previous,Error) || !Accessories.IsEmpty()) return false;
+    const auto* Render=Target->ResolveRenderedWardrobe(Requested,bSafe,Error);
+    if (!Render) return false;
+    // Load only the exact prescribed equipment for the *destination* slots.
+    // A synchronous mount may pump callbacks: do not borrow its data across it.
+    const auto Visual=*Render;
+    auto* Owner=Previous.GetOwner();
+    auto* Store=Core.GetWorldStore();
+    const int64 Tick=Core.GetCanonicalWorldTick();
+    FOGCanonicalReadStamp Begin;
+    if (!Store || !Store->TryGetCanonicalReadStamp(Begin)) return false;
+    const auto Current=[&]()
+    {
+        FOGCanonicalReadStamp Now;
+        if (IsValid(&Previous) && Previous.IsRegistered() && Previous.PublicationSerial==SourceSerial &&
+            Previous.BoundCore.Get()==&Core && Previous.bOwnedBound && !Previous.bReleasing &&
+            IsValid(Owner) && !Owner->IsActorBeingDestroyed() && Previous.GetOwner()==Owner &&
+            IsValid(&Core) && Core.IsCoreReady() && Core.GetWorldStore()==Store && Core.GetCanonicalWorldTick()==Tick &&
+            Store->IsOpen() && !Store->IsWriteTransactionActive() && Store->TryGetCanonicalReadStamp(Now) &&
+            Begin==Now && Source && Source->ValidateResidency(Error)) return true;
+        Error=TEXT("The source body or equipment changed while staging the replacement.");
+        return false;
+    };
+    if (!Current()) return false;
+    for (const auto& Transfer:Review.Equipment)
+    {
+        FOGItemInstanceRecord Item; FOGEquipmentBindingRecord Worn;
+        bool Found=false,Available=false;
+        if (!Store->TryReadItemInstance(Transfer.Item,Found,Item,Error) || !Found || Item.ItemId!=Transfer.Item ||
+            (Item.OwnerEntityId!=Previous.OwnedBinding.ContractOwner && Item.OwnerEntityId!=Previous.OwnedBinding.Manifestation) ||
+            !Store->TryReadEquipmentBindingByItem(Item.ItemId,Found,Worn,Error) || !Found ||
+            Worn.WearerEntityId!=Previous.OwnedBinding.Manifestation || Worn.ItemId!=Item.ItemId ||
+            Worn.SlotId!=Transfer.FromSlot || !FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(*Store,Worn,Error) ||
+            !FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) || !Available)
+        {
+            if (Error.IsEmpty()) Error=TEXT("The exact worn item cannot be retained by this replacement.");
+            return false;
+        }
+        for (int32 I=0;I<Visual.Equipment.Num();++I)
+        {
+            const auto& Rule=Visual.Equipment[I];
+            if (!EquipmentAppearanceMatches(Rule,Transfer.ToSlot,Item)) continue;
+            const int32 P=Visual.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Rule.PartId;});
+            if (!Parts.IsValidIndex(P) || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return false;
+            TStrongObjectPtr<UStaticMesh> Mesh(Rule.Mesh.LoadSynchronous());
+            if (!Current() || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return false;
+            auto* Component=PrepareAccessory(Owner,Parts[P].Get(),Rule,Mesh.Get());
+            if (!Component) { Error=TEXT("The replacement has no usable native mount for a worn accessory."); return false; }
+            auto& Row=Accessories.AddDefaulted_GetRef();
+            Row.Index=I; Row.Item=Item.ItemId; Row.Component.Reset(Component);
+            if (!Current()) return false;
+        }
+    }
+    return IsIntact(Previous,Error);
+}
+
+bool UOGCharacterAppearanceComponent::FVersionCandidate::CheckAccessories(
+    const FOGCharacterAppearanceWardrobe& Visual,FString& Error) const
+{
+    TSet<int32> Bound;
+    for (const auto& Row:Accessories)
+    {
+        if (!Row.Item.IsValid() || !Visual.Equipment.IsValidIndex(Row.Index) || Bound.Contains(Row.Index))
+        { Error=TEXT("The prepared equipment selector is not unique."); return false; }
+        Bound.Add(Row.Index);
+        const auto& Rule=Visual.Equipment[Row.Index];
+        const int32 P=Visual.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Rule.PartId;});
+        auto* Support=Parts.IsValidIndex(P)?Parts[P].Get():nullptr;
+        auto* Mesh=Row.Component.Get();
+        if (!IsValid(Support) || !Support->IsRegistered() || !Support->DoesSocketExist(Rule.Socket) ||
+            !IsValid(Mesh) || !Mesh->IsRegistered() || Mesh->GetOwner()!=Support->GetOwner() ||
+            Mesh->GetAttachParent()!=Support || Mesh->GetAttachSocketName()!=Rule.Socket ||
+            !Mesh->GetAttachChildren().IsEmpty() || !Mesh->GetRelativeTransform().Equals(Rule.SocketTransform) ||
+            Mesh->GetVisibleFlag() || !Mesh->bHiddenInGame || Mesh->GetGenerateOverlapEvents() ||
+            Mesh->GetCollisionEnabled()!=ECollisionEnabled::NoCollision || Mesh->IsSimulatingPhysics() ||
+            !IsValid(Mesh->GetStaticMesh()) || Mesh->GetStaticMesh()!=Rule.Mesh.Get() ||
+            Mesh->GetStaticMesh()->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString() ||
+            !Source || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error))
+        { Error=TEXT("A prepared accessory or its physical mount changed before handoff."); return false; }
+    }
+    return true;
+}
+
+bool UOGCharacterAppearanceComponent::FVersionCandidate::ProveAccessories(
+    const TArray<FOGEquipmentBindingRecord>& Worn,const TSet<UPrimitiveComponent*>& Missing,
+    FJsonObject& Payload,FString& Error) const
+{
+    const auto* Visual=IsValid(Target.Get())?Target->ResolveRenderedWardrobe(Requested,bSafe,Error):nullptr;
+    if (!Visual || !CheckAccessories(*Visual,Error)) return false;
+    TArray<TSharedPtr<FJsonValue>> Evidence;
+    for (const auto& Row:Accessories)
+    {
+        const auto& Rule=Visual->Equipment[Row.Index];
+        if (!Worn.ContainsByPredicate([&](const auto& W){return W.SlotId==Rule.SlotId && W.ItemId==Row.Item;}))
+        { Error=TEXT("The final slot claim differs from the prepared accessory."); return false; }
+        for (auto* C=Row.Component->GetAttachParent();C;C=C->GetAttachParent())
+            if (Missing.Contains(Cast<UPrimitiveComponent>(C)))
+            { Error=TEXT("An absent part cannot support the retained accessory."); return false; }
+        auto Proof=MakeShared<FJsonObject>();
+        Proof->SetStringField(TEXT("item_id"),Row.Item.ToString());
+        Proof->SetStringField(TEXT("slot_id"),Rule.SlotId.ToString());
+        Proof->SetStringField(TEXT("part_id"),Rule.PartId.ToString());
+        Proof->SetStringField(TEXT("socket"),Rule.Socket.ToString());
+        Proof->SetStringField(TEXT("mounted_asset"),Rule.Mesh.ToSoftObjectPath().ToString());
+        Evidence.Add(MakeShared<FJsonValueObject>(Proof));
+    }
+    Payload.SetArrayField(TEXT("prepared_accessories"),MoveTemp(Evidence));
+    return true;
+}
+
+bool UOGCharacterAppearanceComponent::AdoptPreparedAccessories(FVersionCandidate& Stage,FString& Error)
+{
+    if (!Stage.CheckAccessories(ActiveWardrobeContract,Error)) return false;
+    if (Stage.Accessories.IsEmpty()) return true;
+    if (NativeEquipment) { Error=TEXT("Another equipment projection acquired the body during handoff."); return false; }
+    NativeEquipment=MakeShared<FNativeEquipment>();
+    for (const auto& Row:Stage.Accessories)
+        NativeEquipment->Visible.Add({{Row.Index,Row.Item},Row.Component.Get()});
+    // Actor owns the components now. Keep hidden until RefreshNativeEquipment
+    // re-reads the committed claim, exact item rule and actual constitution.
+    Stage.Accessories.Reset();
+    return true;
 }
 
 void UOGCharacterAppearanceComponent::ClearNativeEquipment()
@@ -186,8 +347,7 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
         for (int32 I=0;I<Rules.Num();++I)
         {
             const auto& Rule=Rules[I];
-            if (Rule.SlotId!=W.SlotId || Rule.ItemDefinitionId!=Item.DefinitionId ||
-                Rule.RankId!=Item.CurrentRankId || Rule.QualityId!=Item.QualityId) continue;
+            if (!EquipmentAppearanceMatches(Rule,W.SlotId,Item)) continue;
             if (!Target(Rule)) { Unavailable=TEXT("A worn accessory has no present native support."); continue; }
             if (!ActiveDefinitionLease->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return;
             Selected.Add({I,Item.ItemId});
@@ -212,7 +372,15 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
     {
         auto& Row=State->Visible[I];
         if (Selected.Contains(Row.Selection) && Exact(Row))
-        { Selected.RemoveSingle(Row.Selection); continue; }
+        {
+            Selected.RemoveSingle(Row.Selection);
+            const auto Component=Row.Component;
+            if (Component->bHiddenInGame) Component->SetHiddenInGame(false);
+            if (!Current() || !Component.IsValid()) return;
+            if (!Component->GetVisibleFlag()) Component->SetVisibility(true);
+            if (!Current()) return;
+            continue;
+        }
         auto Old=Row.Component;
         State->Visible.RemoveAt(I);
         RemoveAccessory(Old.Get());
@@ -244,18 +412,9 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
         auto* Parent=Target(Rule); auto* Mesh=Rule.Mesh.Get();
         if (!Parent || !IsValid(Mesh) || Mesh->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString())
         { NativeEquipmentStatus=TEXT("A worn accessory source or its exact socket is unavailable."); return; }
-        auto* Component=NewObject<UStaticMeshComponent>(Owner,NAME_None,RF_Transient);
+        auto* Component=PrepareAccessory(Owner,Parent,Rule,Mesh);
         if (!Component) { NativeEquipmentStatus=TEXT("Could not allocate the native accessory."); return; }
         Prepared.Add({Selection,Component});
-        Component->SetVisibility(false); Component->SetHiddenInGame(true);
-        Component->SetMobility(EComponentMobility::Movable);
-        Component->SetupAttachment(Parent,Rule.Socket);
-        Component->SetRelativeTransform(Rule.SocketTransform);
-        Component->SetStaticMesh(Mesh);
-        Component->SetCanEverAffectNavigation(false); Component->SetGenerateOverlapEvents(false);
-        Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Owner->AddInstanceComponent(Component);
-        Component->RegisterComponent();
         if (!Current()) return;
     }
     for (const auto& Row:Prepared) if (!Exact(Row))

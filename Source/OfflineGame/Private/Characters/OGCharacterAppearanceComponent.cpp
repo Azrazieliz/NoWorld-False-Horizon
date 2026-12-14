@@ -350,6 +350,7 @@ bool UOGCharacterAppearanceComponent::MatchesOwnedManifestation(
 
 UOGCharacterAppearanceComponent::FVersionCandidate::~FVersionCandidate()
 {
+    for (const auto& Row:Accessories) DestroyAppearanceComponent(Row.Component.Get());
     // On transfer, InstallAppearance owns cleanup before any publication.
     if (!bReady) return;
     DestroyAppearanceComponent(Controller.Get());
@@ -374,10 +375,11 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::IsIntact(
         if (Parts[I].Get()!=Controller->GetNativeParts()[I].Get())
             return AppearanceError(Error,TEXT("A prepared native part was replaced."));
         for (auto* Child:Parts[I]->GetAttachChildren())
-            if (IsValid(Child) && !Parts.ContainsByPredicate([&](const auto& P){return P.Get()==Child;}))
+            if (IsValid(Child) && !Parts.ContainsByPredicate([&](const auto& P){return P.Get()==Child;}) &&
+                !Accessories.ContainsByPredicate([&](const auto& Row){return Row.Component.Get()==Child;}))
                 return AppearanceError(Error,TEXT("An external child attached to an unpublished body."));
     }
-    return true;
+    return CheckAccessories(*Visual,Error);
 }
 
 bool UOGCharacterAppearanceComponent::InstallAppearance(
@@ -1007,6 +1009,12 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         SuspendedSystems.Reset(); bRecomposeSystems=false;
     }
     if (Binding && !UpdateNativeArticulation(0.f,Error))
+    {
+        FString Withdrawal;
+        if (Current()) SuspendCanonicalAppearance(Withdrawal);
+        return false;
+    }
+    if (bAdopting && !AdoptPreparedAccessories(*Stage,Error))
     {
         FString Withdrawal;
         if (Current()) SuspendCanonicalAppearance(Withdrawal);

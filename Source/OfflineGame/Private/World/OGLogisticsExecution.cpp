@@ -726,6 +726,11 @@ bool FOGCivilizationLogisticsService::ObserveRestoredEndpoint(const FOGEntityId&
             FString WaitCause;
             if ((Status!=TEXT("awaiting_route") && Status!=TEXT("awaiting_outcome")) ||
                 !State->TryGetStringField(TEXT("waiting_cause"),WaitCause) || WaitCause!=TEXT("ground")) continue;
+            int64 WaitDuration=0;
+            if (!Tick(State,TEXT("wait_duration_ticks"),WaitDuration,Error)) return false;
+            // A zero-retry plan reserves reconsideration for its owner. A
+            // ground event is not the plan's explicit capacity-release grant.
+            if (WaitDuration<=0) continue;
             const auto Origin=Id(State,TEXT("location_id"));
             const auto Destination=Id(State,TEXT("leg_destination_id"));
             if (Origin!=Site && Destination!=Site) continue;

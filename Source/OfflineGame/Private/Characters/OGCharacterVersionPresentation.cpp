@@ -7,6 +7,7 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Characters/OGContentCharacterActors.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "Dom/JsonObject.h"
@@ -205,7 +206,9 @@ bool FOGCharacterVersionPresentation::Review(UOGGameCoreSubsystem& Core,const FO
             Systems->BoundCore.Get()!=&Core) return Busy();
         Out.Systems=Systems; Out.SystemSerial=Systems->BindingGeneration;
     }
-    if (Out.Mechanics.Battle.IsValid() && !Body) return Appearance();
+    if (Out.Mechanics.Battle.IsValid() && (!Body ||
+        UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(World,Out.Mechanics.Battle,CopyId)!=Body->GetOwner()))
+        return Appearance();
     if (Body)
     {
         if (Body->bInstalling || Body->bRefreshing || Body->bUpdatingEquipment || Body->bReleasing ||
@@ -364,6 +367,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             NextBinding=Body->OwnedBinding;
             NextBinding.Version=Seen.ToVersionId;
             if (!Body->InstallAppearance(Target.Get(),Seen.TargetWardrobe,Seen.bSafe,&NextBinding,Error,&Stage)) return false;
+            if (!Stage.PrepareAccessories(*Body.Get(),Core,Seen.Mechanics,Error)) return false;
         }
         // Resolve optional-package and source-clip consumers before the write
         // lock. Use the same chain, per-part rig and mask resolution as the
@@ -505,6 +509,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         }
 
         TArray<TSharedPtr<FJsonValue>> BoundTags;
+        TSet<UPrimitiveComponent*> MissingParts;
         if (Seen.bHasLiveBody && Physical.bHasConstitution)
         {
             // Validate the exact set that remains *after* publication. Neither
@@ -532,9 +537,11 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
                 Evidence->SetStringField(TEXT("part_id"),Part.Id.ToString());
                 Evidence->SetStringField(TEXT("tag"),Part.Tag.ToString());
                 Evidence->SetBoolField(TEXT("present"),Physical.Projection.PresentParts.Contains(Part.Id));
+                if (!Physical.Projection.PresentParts.Contains(Part.Id)) MissingParts.Add(Component);
                 BoundTags.Add(MakeShared<FJsonValueObject>(Evidence));
             }
         }
+        if (Seen.bHasLiveBody && !Stage.ProveAccessories(Worn,MissingParts,Payload,Failure)) return false;
         if (Seen.bChangesWardrobe)
         {
             FOGManifestationPresentationStateRecord Saved;
