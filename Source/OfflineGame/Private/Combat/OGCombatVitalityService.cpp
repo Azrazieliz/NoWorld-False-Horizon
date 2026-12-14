@@ -316,6 +316,22 @@ bool HasHealthProof(const FJsonObject& Payload,const FOGStoredCombatVitality& Sa
     return Matches==1;
 }
 }
+bool FOGCombatVitalityService::TryReadCurrentLife(IOGWorldStore& Source,const FOGEntityId& Entity,
+    bool& Found,FOGEntityId& Life,FString& Error)
+{
+    Error.Reset(); Found=false; Life={};
+    if (!Entity.IsValid()) { Error=TEXT("A life witness needs an actual entity."); return false; }
+    FName Kind; FString Json; int64 Revision=0; bool Present=false;
+    if (!Source.TryReadEntity(Entity,Present,Kind,Json,Revision,Error)) return false;
+    if (!Present) return true;
+    TSharedPtr<FJsonObject> Root; FOGEntityId Current;
+    if (!Parse(Json,Root) || !Root || Root->HasField(TEXT("diagnosticFixture")) ||
+        !LifeId(*Root,Entity,Current,Error) || !Current.IsValid())
+    { if (Error.IsEmpty()) Error=TEXT("Canonical life identity is unavailable or malformed."); return false; }
+    Life=Current; Found=true;
+    return true;
+}
+
 bool FOGCombatVitalityService::Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const
 { return ReadStored(Store,Entity,Found,Out,Error); }
 bool FOGCombatVitalityService::ReadStored(const IOGWorldStore& Database,const FOGEntityId& Requested,

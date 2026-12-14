@@ -1,6 +1,7 @@
 #include "Characters/OGCharacterVersionPresentation.h"
 
 #include "OGCharacterVersionCandidate.h"
+#include "OGCharacterVersionReceipts.h"
 #include "OGNativeMovementHull.h"
 #include "OGNativeArticulation.h"
 #include "OGNativeCharacterSurface.h"
@@ -624,15 +625,12 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         TSharedPtr<FOGNativeMovementHullChange> NoSystems;
         TGuardValue<TSharedPtr<FOGNativeMovementHullChange>> ReviewedRoot(
             NativeSystems.IsValid()?NativeSystems->ReviewedHull:NoSystems,MovementHull);
-        TArray<FOGWorldEvent> Latest;
         if (!IsValid(Body.Get()) || Body->PublicationSerial!=Seen.BodySerial ||
             (MovementHull && !NativeSystems.IsValid()) ||
             Body->BoundCore.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=Store ||
             Core.GetOptionalPackageHost()!=Host || UOGDefinitionLibrary::Get()!=Registry ||
             Registry->GetRevision()!=Seen.DefinitionRevision || !IsValid(Target.Get()) ||
-            !CommittedTransition.IsValid() ||
-            !Store->ListWorldEvents(Seen.Manifestation,TEXT("character.version_transition"),false,1,Latest,Error) ||
-            Latest.Num()!=1 || Latest[0].EventId!=CommittedTransition || Latest[0].PrimaryEntity!=Seen.Manifestation ||
+            !OGCharacterVersionReceipts::IsCurrent(*Store,Seen.Manifestation,CommittedTransition,Tick,Error) ||
             !Body->InstallAppearance(Target.Get(),Seen.TargetWardrobe,Seen.bSafe,&NextBinding,Error,&Stage))
         {
             bPresentationPending=true;

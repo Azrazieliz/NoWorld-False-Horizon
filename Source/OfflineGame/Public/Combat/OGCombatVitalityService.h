@@ -32,6 +32,10 @@ class OFFLINEGAME_API FOGCombatVitalityService
 {
 public:
     explicit FOGCombatVitalityService(IOGWorldStore& InStore):Store(InStore) {}
+    /** Read the entity's actual life marker before or after a first vitality
+     * receipt. Missing is distinct from malformed; no HP is invented. */
+    static bool TryReadCurrentLife(IOGWorldStore& Source,const FOGEntityId& Entity,
+        bool& Found,FOGEntityId& Life,FString& Error);
     bool Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const;
     /** Same exact current-life receipt verification for read-only consumers.
      * Zero HP is not a declaration of physical or existential death. */
