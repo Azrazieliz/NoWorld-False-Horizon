@@ -12,6 +12,7 @@
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGMilitaryIntervention.h"
 #include "OGMilitaryAdmission.h"
+#include "OGMilitaryObjectives.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
 
@@ -23,7 +24,8 @@ UOGArmyConstitutionDefinition::UOGArmyConstitutionDefinition() { System=TEXT("wo
 bool UOGMilitaryOperationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error) ||
-        !FOGStrategicRuleExecution::ValidatePredicate(Plan.CommandRequirementsJson,Error)) return false;
+        !FOGStrategicRuleExecution::ValidatePredicate(Plan.CommandRequirementsJson,Error) ||
+        !OGMilitaryObjectives::Validate(Plan,Error)) return false;
     if (Plan.Phases.IsEmpty()) { Error=TEXT("Military operation requires authored execution phases."); return false; }
     if (Plan.MaximumOfflineNewLossBps<0 || Plan.MaximumOfflineNewLossBps>10000)
     { Error=TEXT("Military offline allowance must be authored in basis points."); return false; }
@@ -653,16 +655,10 @@ bool FOGFactionWarService::ReviewMilitaryOperation(const FOGMilitaryOperationReq
     bool Available=false;
     if (!ForcesAvailable(Store,{},Candidate.Armies,Available,Error)) return false;
     Witness->SetBoolField(TEXT("available"),Available); Candidate.bForcesAvailable=Available;
-    if (Request.ObjectiveId.IsValid())
-    {
-        TArray<FOGWarObjectiveRecord> Objectives;
-        if (!Store.ListWarObjectives(Request.WarId,Objectives,Error)) return false;
-        const auto* Objective=Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Request.ObjectiveId &&
-            (!O.FrontId.IsValid() || O.FrontId==Request.FrontId);});
-        if (!Objective) { Error=TEXT("The selected objective is no longer part of this front."); return false; }
-        FString Proof; if (!FJsonObjectConverter::UStructToJsonObjectString(*Objective,Proof)) return false;
-        Witness->SetStringField(TEXT("objective_state"),Proof);
-    }
+    TSharedPtr<FJsonObject> Objective;
+    if (!OGMilitaryObjectives::Choose(Store,Request,Definition->Plan,War,At,Objective,Denied,Error)) return false;
+    if (!Denied.IsEmpty()) Block(TEXT("objective"));
+    if (Objective) Witness->SetObjectField(TEXT("objective_state"),Objective);
     for (const auto& Id:Request.FacilityIds)
     {
         FName Kind; FString State; int64 Revision=0;
@@ -694,7 +690,14 @@ bool FOGFactionWarService::ReviewMilitaryOperation(const FOGMilitaryOperationReq
     FOGCanonicalReadStamp After;
     if (!Store.TryGetCanonicalReadStamp(After) || After!=Stamp)
     { Error=TEXT("The military state changed during review."); return false; }
-    Candidate.Witness=Json(Witness); Out=MoveTemp(Candidate); return true;
+    // The strategic command retains its input on a durable receipt. Keep
+    // unseen enemy capabilities and facility state inside the service.
+    if (Candidate.BlockedReason==TEXT("authority") || Candidate.BlockedReason==TEXT("enrollment"))
+    {
+        Candidate.Armies.Reset(); Candidate.Capabilities.Reset(); Candidate.InitialCosts.Reset();
+        Candidate.ResourceBalances.Reset(); Candidate.bForcesAvailable=false;
+    }
+    Candidate.Witness=OGMilitaryObjectives::Fingerprint(Json(Witness)); Out=MoveTemp(Candidate); return true;
 }
 
 bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
@@ -716,6 +719,12 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     if (!OGMilitaryAdmission::Admit(Store,Request,Own,WorldTick,State,Denied,Error)) return false;
     if (War.StartWorldTick>WorldTick || !Denied.IsEmpty())
     { Error=Denied.IsEmpty()?TEXT("The War has not yet started."):Denied; return false; }
+    TSharedPtr<FJsonObject> Objective;
+    if (!OGMilitaryObjectives::Choose(Store,Request,Definition->Plan,War,WorldTick,Objective,Denied,Error)) return false;
+    if (!Denied.IsEmpty()) { Error=Denied; return false; }
+    if (Objective) State->SetObjectField(TEXT("objective_choice_v1"),Objective);
+    if (!Request.ObjectiveScope.IsNone()) State->SetStringField(TEXT("objective_scope"),Request.ObjectiveScope.ToString());
+    if (Request.bDeclareObjective) State->SetBoolField(TEXT("declare_objective"),true);
     State->SetStringField(TEXT("schema"),TEXT("military_operation.v1"));
     State->SetStringField(TEXT("status"),TEXT("active"));
     State->SetStringField(TEXT("definition_id"),Request.DefinitionId.ToString());
@@ -739,8 +748,7 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     TSharedPtr<FJsonObject> DefinitionProvenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,nullptr,DefinitionProvenance,Error)) return false;
     State->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance);
-    if (!CommandStart(Store,Definition->Plan,State,Operation,Own,Opposing,WorldTick,OutDueWorldTick,Error) ||
-        !Write(Store,Operation,TEXT("military_operation"),State,WorldTick,WorldTick,Error)) return false;
+    if (!CommandStart(Store,Definition->Plan,State,Operation,Own,Opposing,WorldTick,OutDueWorldTick,Error)) return false;
     auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("operation_id"),Operation);
     Payload->SetStringField(TEXT("definition_id"),Request.DefinitionId.ToString());
     const auto Status=State->GetStringField(TEXT("status"));
@@ -750,7 +758,9 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     FString WaitingReason; if (State->TryGetStringField(TEXT("waiting_reason"),WaitingReason)) Payload->SetStringField(TEXT("reason"),WaitingReason);
     FOGEntityId EventId;
     const FName OrderState=Status==TEXT("active") ? FName(TEXT("executing")) : Status==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
-    if (!RecordWarOrderOutcome(OrderId,OrderState,Json(Payload),WorldTick,Error) ||
+    if (!OGMilitaryObjectives::PublishPaid(Store,Operation,State,Payload,Error) ||
+        !Write(Store,Operation,TEXT("military_operation"),State,WorldTick,WorldTick,Error) ||
+        !RecordWarOrderOutcome(OrderId,OrderState,Json(Payload),WorldTick,Error) ||
         !Emit(Store,Status==TEXT("active") ? FName(TEXT("war.operation_started")) : FName(TEXT("war.command_decided")),Operation,WorldTick,Payload,{Request.WarId,OrderId},EventId,Error,
             Id(State,TEXT("phase_admission_receipt_id"))) ||
         !Store.CommitTransaction(Error)) return false;
@@ -994,6 +1004,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         Payload->SetStringField(TEXT("outcome"),Current); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
         Payload->SetBoolField(TEXT("effects_applied"),Current==TEXT("active") && Phase.Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}));
         FString Reason; if (State->TryGetStringField(TEXT("waiting_reason"),Reason)) Payload->SetStringField(TEXT("reason"),Reason);
+        if (!OGMilitaryObjectives::PublishPaid(Store,OperationId,State,Payload,Error)) return false;
         OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         const FName OrderState=Current==TEXT("active") ? FName(TEXT("executing")) : Current==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
         if (Sequence==MAX_int64) { Error=TEXT("Military command history is exhausted."); return false; }
@@ -1088,6 +1099,9 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         NamedOutcomes.Add(MakeShared<FJsonValueObject>(Row));
     }
     Payload->SetArrayField(TEXT("named_consequences"),NamedOutcomes);
+    const auto Engagement=FOGEntityId::NewId(); bool ObjectiveChanged=false;
+    if (!OGMilitaryObjectives::Resolve(Store,OperationId,Engagement,State,*Selected,Payload,ObjectiveChanged,Error)) return false;
+    EffectsApplied|=ObjectiveChanged;
     Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied || !Territorial.IsEmpty() || !Facilities.IsEmpty() ||
         Prepared.Named.ContainsByPredicate([](const auto& Injury){return Injury.Severity>0;}));
     FOGEntityId EventId;
@@ -1098,7 +1112,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     for (const auto& Army:Own) for (const auto& Commander:Army.CommanderEntityIds) NamedParticipants.AddUnique(Commander);
     for (const auto& Army:Opposing) for (const auto& Commander:Army.CommanderEntityIds) NamedParticipants.AddUnique(Commander);
     PutIds(Payload,TEXT("named_participant_ids"),NamedParticipants); Related.Append(NamedParticipants);
-    if (!Emit(Store,TEXT("war.engagement_resolved"),OperationId,WorldTick,Payload,Related,EventId,Error)) return false;
+    if (!Emit(Store,TEXT("war.engagement_resolved"),OperationId,WorldTick,Payload,Related,EventId,Error,Engagement)) return false;
     for (const auto& Named:Prepared.Named)
     {
         FOGFoundationCharacterContext Character; Character.EntityId=Named.Commander;
@@ -1121,18 +1135,6 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         FOGWarFrontRecord Front;
         if (!Store.TryReadWarFront(Id(State,TEXT("front_id")),Found,Front,Error) || !Found) return false;
         if (!EvolveFront(Front.FrontId,EventId,Front.LocationId,Front.RealityId,Selected->FrontState,WorldTick,Error)) return false;
-    }
-    const FOGContentId ObjectiveId(State->GetStringField(TEXT("objective_id")));
-    if (!Selected->ObjectiveState.IsNone() && ObjectiveId.IsValid())
-    {
-        TArray<FOGWarObjectiveRecord> Objectives;
-        if (!Store.ListWarObjectives(War.WarId,Objectives,Error)) return false;
-        auto* Objective=Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==ObjectiveId && O.FrontId==Id(State,TEXT("front_id"));});
-        if (!Objective) { Error=TEXT("Military outcome objective is absent from the War."); return false; }
-        Objective->Status=Selected->ObjectiveState;
-        auto ObjectiveState=MakeShared<FJsonObject>(); Put(ObjectiveState,TEXT("cause_event_id"),EventId);
-        ObjectiveState->SetStringField(TEXT("outcome"),Selected->Outcome.ToString()); Objective->StateJson=Json(ObjectiveState);
-        if (!SetWarObjective(*Objective,Error)) return false;
     }
     Put(Payload,TEXT("event_id"),EventId);
     const int32 Next=Selected->NextPhase==INDEX_NONE ? PhaseIndex+1 : Selected->NextPhase;
@@ -1234,6 +1236,13 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
     }
     FString Denied;
     if (!OGMilitaryAdmission::Admit(Store,Request,Enrolled,WorldTick,{},Denied,Error)) return false;
+    if (!Denied.IsEmpty()) return Refuse(TEXT("refused"),Denied);
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Definition=Library?Cast<UOGMilitaryOperationDefinition>(Library->Resolve(TEXT("world.military_operation"),Request.DefinitionId)):nullptr;
+    if (!Definition || !Definition->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The pending order requires its exact installed source."); return false; }
+    TSharedPtr<FJsonObject> Objective;
+    if (!OGMilitaryObjectives::Choose(Store,Request,Definition->Plan,War,WorldTick,Objective,Denied,Error)) return false;
     if (!Denied.IsEmpty()) return Refuse(TEXT("refused"),Denied);
     if (!StartMilitaryOperation(Request,WorldTick,OutOperationId,OutDueWorldTick,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; return true;

@@ -140,6 +140,21 @@ struct OFFLINEGAME_API FOGMilitaryCommandDecision
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLocalDuration = false;
 };
 
+/** Optional source authority for establishing an objective. The command
+ * supplies no target: a campaign uses its declared target, a front uses
+ * its actual location. This never marks the objective accomplished. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGMilitaryObjectiveContract
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectiveId;
+    /** war / front. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Scope;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredWarObjectiveType;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Priority=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGMilitaryOperationPlan
 {
@@ -151,6 +166,7 @@ struct OFFLINEGAME_API FOGMilitaryOperationPlan
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGMilitaryOperationPhase> Phases;
     /** Required content tuning; zero permits no newly caused offline irreversible loss. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOfflineNewLossBps = 0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGMilitaryObjectiveContract> ObjectiveContracts;
 };
 
 UCLASS(BlueprintType)
@@ -197,6 +213,10 @@ struct OFFLINEGAME_API FOGMilitaryOperationRequest
     TArray<FOGEntityId> FacilityIds;
     /** Existing order when continuing autonomous strategy; invalid issues one atomically. */
     FOGEntityId OrderId;
+    /** Empty retains the unambiguous pre-scope selection of an existing
+     * objective. New declarations always need explicit source and scope. */
+    FName ObjectiveScope;
+    bool bDeclareObjective=false;
 };
 
 /** Read-only review; no Operation, phase payment, reservation or predicted result. */

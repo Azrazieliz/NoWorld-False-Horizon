@@ -14,6 +14,15 @@ class UOGGate12RulerSessionSubsystem;
 class IOGWorldStore;
 class UOGNativeMilitaryWidget;
 
+struct FOGMilitaryObjectiveChoice
+{
+    FOGContentId Id;
+    FName Scope;
+    bool bDeclare=false;
+    bool operator==(const FOGMilitaryObjectiveChoice& Other) const
+    { return Id==Other.Id && Scope==Other.Scope && bDeclare==Other.bDeclare; }
+};
+
 UCLASS()
 class OFFLINEGAME_API UOGNativeMilitaryButton : public UButton
 {
@@ -54,10 +63,12 @@ private:
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Body;
     TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;
     FOGEntityId Owner,HoldingId,RootLocation,WarId,FrontId,RequestId;
-    FOGContentId DefinitionId,ObjectiveId;
+    FOGContentId DefinitionId;
+    FOGMilitaryObjectiveChoice SelectedObjective;
     TArray<FOGEntityId> Armies,Opponents;
     TMap<FString,FOGEntityId> Wars,Fronts,OwnedForces,ReportedForces;
-    TMap<FString,FOGContentId> Definitions,Objectives;
+    TMap<FString,FOGContentId> Definitions;
+    TMap<FString,FOGMilitaryObjectiveChoice> Objectives;
     TMap<FOGEntityId,FOGEntityId> FrontLocations;
     FOGMilitaryOperationReview Reviewed;
     FOGMilitaryOperationRequest ReviewedRequest;

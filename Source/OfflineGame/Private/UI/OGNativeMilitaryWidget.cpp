@@ -69,7 +69,7 @@ void UOGNativeMilitaryWidget::NativeDestruct()
 void UOGNativeMilitaryWidget::ClearReview(){RequestId={};Reviewed={};ReviewedRequest={};}
 void UOGNativeMilitaryWidget::ClearContext()
 {
-    ClearReview(); Owner=HoldingId=RootLocation=WarId=FrontId={};DefinitionId=ObjectiveId={};
+    ClearReview(); Owner=HoldingId=RootLocation=WarId=FrontId={};DefinitionId={};SelectedObjective={};
     Armies.Reset();Opponents.Reset();Wars.Reset();Fronts.Reset();OwnedForces.Reset();ReportedForces.Reset();
     Definitions.Reset();Objectives.Reset();FrontLocations.Reset();Feedback.Reset(); if(Body) Body->ClearChildren();
 }
@@ -136,7 +136,7 @@ bool UOGNativeMilitaryWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Sessio
         Choice(Wars,KnownEntityTitle(Store,Id,TEXT("Ongoing war")),Id);CurrentWars.Add(Id,War);
     }
     const auto PriorWar=WarId;KeepChoice(Wars,WarId);
-    if(PriorWar!=WarId){FrontId={};Armies.Reset();Opponents.Reset();ObjectiveId={};ClearReview();}
+    if(PriorWar!=WarId){FrontId={};Armies.Reset();Opponents.Reset();SelectedObjective={};ClearReview();}
     const auto KnownLocation=[&](const FOGEntityId& Id)
     {
         if(Id==RootLocation)return true;bool Found=false;EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
@@ -150,7 +150,7 @@ bool UOGNativeMilitaryWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Sessio
             if(Front.StartWorldTick<=Tick && (!Front.bHasEndWorldTick || Front.EndWorldTick>Tick) && KnownLocation(Front.LocationId))
             {Choice(Fronts,KnownEntityTitle(Store,Front.LocationId,TEXT("Known front")),Front.FrontId);FrontLocations.Add(Front.FrontId,Front.LocationId);}
     }
-    const auto PriorFront=FrontId;KeepChoice(Fronts,FrontId);if(PriorFront!=FrontId){ObjectiveId={};ClearReview();}
+    const auto PriorFront=FrontId;KeepChoice(Fronts,FrontId);if(PriorFront!=FrontId){SelectedObjective={};ClearReview();}
     TArray<FOGKnowledgeFactRecord> Facts;if(!Store.ListKnowledgeFactsByOwner(Owner,Facts,Error))return false;
     TSet<FOGEntityId> Reported;
     for(const auto& Fact:Facts)
@@ -190,16 +190,43 @@ bool UOGNativeMilitaryWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Sessio
         TArray<FOGWarObjectiveRecord> Available;if(!Store.ListWarObjectives(WarId,Available,Error))return false;
         for(const auto& Objective:Available)
             if((!Objective.FrontId.IsValid() || Objective.FrontId==FrontId) && Objective.Status==TEXT("active"))
-                Choice(Objectives,Label(TEXT("war_objective"),Objective.ObjectiveId,TEXT("Current objective")),Objective.ObjectiveId);
+            {
+                const bool Local=Objective.FrontId.IsValid();
+                Choice(Objectives,(Local?TEXT("Front · "):TEXT("Campaign · "))+
+                    Label(TEXT("war_objective"),Objective.ObjectiveId,TEXT("Current objective")),
+                    FOGMilitaryObjectiveChoice{Objective.ObjectiveId,FName(Local?TEXT("front"):TEXT("war")),false});
+            }
+        if (War && Library && DefinitionId.IsValid())
+        {
+            auto* Definition=Cast<UOGMilitaryOperationDefinition>(Library->Resolve(TEXT("world.military_operation"),DefinitionId));
+            auto* Core=Session.GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
+            if (!Definition || !Core) { Error=TEXT("The selected military source is unavailable."); return false; }
+            auto Lease=Library->AcquireConsumer(TEXT("world.military_operation"),DefinitionId,Definition,Core->GetOptionalPackageHost(),Error);
+            if (!Lease) return false;
+            for (const auto& Contract:Definition->Plan.ObjectiveContracts)
+            {
+                const bool Local=Contract.Scope==TEXT("front");
+                const auto Scope=Local?FrontId:FOGEntityId{};
+                if (War->ObjectiveType!=Contract.RequiredWarObjectiveType ||
+                    (Local?!FrontLocations.Contains(FrontId):!War->ObjectiveTargetEntityId.IsValid()) ||
+                    Available.ContainsByPredicate([&](const auto& Row)
+                    { return Row.ObjectiveId==Contract.ObjectiveId && Row.FrontId==Scope; })) continue;
+                Choice(Objectives,(Local?TEXT("Propose for this front · "):TEXT("Propose for this campaign · "))+
+                    Label(TEXT("war_objective"),Contract.ObjectiveId,TEXT("New objective")),
+                    FOGMilitaryObjectiveChoice{Contract.ObjectiveId,Contract.Scope,true});
+            }
+        }
     }
-    if(!ObjectiveId.IsValid()){}else if(ChoiceLabel(Objectives,ObjectiveId).IsEmpty()){ObjectiveId={};ClearReview();}
+    if(SelectedObjective.Id.IsValid() && ChoiceLabel(Objectives,SelectedObjective).IsEmpty())
+    {SelectedObjective={};ClearReview();Feedback=TEXT("The objective changed. Choose the current objective before reviewing again.");}
     return Error.IsEmpty();
 }
 bool UOGNativeMilitaryWidget::ReadRequest(FOGMilitaryOperationRequest& Out)const
 {
     Out={};if(!WarId.IsValid()||!FrontId.IsValid()||!DefinitionId.IsValid()||Armies.IsEmpty()||!FrontLocations.Contains(FrontId))return false;
     Out.IssuerId=Owner;Out.WarId=WarId;Out.FrontId=FrontId;Out.LocationId=FrontLocations.FindChecked(FrontId);Out.TerritoryId=HoldingId;
-    Out.DefinitionId=DefinitionId;Out.ObjectiveId=ObjectiveId;Out.ArmyIds=Armies;Out.OpposingArmyIds=Opponents;return true;
+    Out.DefinitionId=DefinitionId;Out.ObjectiveId=SelectedObjective.Id;Out.ObjectiveScope=SelectedObjective.Scope;
+    Out.bDeclareObjective=SelectedObjective.bDeclare;Out.ArmyIds=Armies;Out.OpposingArmyIds=Opponents;return true;
 }
 void UOGNativeMilitaryWidget::Rebuild()
 {
@@ -216,7 +243,7 @@ void UOGNativeMilitaryWidget::Rebuild()
     Labels.Reset();Definitions.GetKeys(Labels);Selector(TEXT("operation"),TEXT("Intent"),Labels,ChoiceLabel(Definitions,DefinitionId));
     if(Definitions.IsEmpty())Text(TEXT("No compatible military operations are installed."));
     Labels.Reset();Objectives.GetKeys(Labels);Labels.Add(TEXT("No separate objective"));
-    Selector(TEXT("objective"),TEXT("Objective"),Labels,ObjectiveId.IsValid()?ChoiceLabel(Objectives,ObjectiveId):TEXT("No separate objective"));
+    Selector(TEXT("objective"),TEXT("Objective"),Labels,SelectedObjective.Id.IsValid()?ChoiceLabel(Objectives,SelectedObjective):TEXT("No separate objective"));
     Text(TEXT("Assigned forces"),true);Labels.Reset();OwnedForces.GetKeys(Labels);Labels.Sort();
     for(const auto& Name:Labels){const auto& Id=OwnedForces.FindChecked(Name);Button((Armies.Contains(Id)?TEXT("REMOVE · "):TEXT("ASSIGN · "))+Name,TEXT("army/")+Id.ToString());}
     if(OwnedForces.IsEmpty())Text(TEXT("No forces under your command are participating in this war."));
@@ -241,8 +268,18 @@ void UOGNativeMilitaryWidget::Rebuild()
             Text(Label(TEXT("resource"),Cost.ResourceId,TEXT("Resource"))+TEXT(" · ")+FText::AsNumber(Cost.Amount).ToString()+
                 TEXT(" required for the first stage · ")+FText::AsNumber(Reviewed.ResourceBalances.FindRef(Cost.ResourceId)).ToString()+TEXT(" available"));
         Text(TEXT("Charges are paid when the corresponding stage can begin. Later stages depend on the actual outcome; this review does not promise victory or arrival."));
-        if(Reviewed.bAwaitsPhysicalOutcome)Text(TEXT("The first stage waits for a real encounter to resolve."));
-        if(!Reviewed.bMayRequest)Text(TEXT("You no longer have the required command Authority."));
+        if(ReviewedRequest.ObjectiveId.IsValid())
+        {
+            Text(ChoiceLabel(Objectives,SelectedObjective),true);
+            if(ReviewedRequest.bDeclareObjective)
+                Text(ReviewedRequest.ObjectiveScope==TEXT("front")?
+                    TEXT("The first paid stage will establish this objective at the selected front. It will not mark it complete."):
+                    TEXT("The first paid stage will establish this objective against the campaign’s original target. It will not mark it complete."));
+        }
+        if(Reviewed.bAwaitsPhysicalOutcome)Text(TEXT("An encounter involving the opposing forces here can bring the first decision forward."));
+        if(!Reviewed.bMayRequest)Text(Reviewed.BlockedReason==TEXT("objective")?
+            TEXT("The current campaign does not meet the conditions for that objective."):
+            TEXT("You no longer have the required command authority."));
         Button(TEXT("ISSUE ORDER"),TEXT("confirm"),Reviewed.bMayRequest);Button(TEXT("CANCEL REVIEW"),TEXT("cancel"));
     }
     Text(TEXT("COMMAND HISTORY"),true);TArray<FOGWarOrderRecord> Orders;
@@ -259,10 +296,10 @@ void UOGNativeMilitaryWidget::Rebuild()
 void UOGNativeMilitaryWidget::Select(FName Field,const FString& Value)
 {
     if(bBusy)return;
-    if(Field==TEXT("war")){const auto* Id=Wars.Find(Value);if(!Id)return;WarId=*Id;FrontId={};Armies.Reset();Opponents.Reset();ObjectiveId={};}
-    else if(Field==TEXT("front")){const auto*Id=Fronts.Find(Value);if(!Id)return;FrontId=*Id;ObjectiveId={};}
+    if(Field==TEXT("war")){const auto* Id=Wars.Find(Value);if(!Id)return;WarId=*Id;FrontId={};Armies.Reset();Opponents.Reset();SelectedObjective={};}
+    else if(Field==TEXT("front")){const auto*Id=Fronts.Find(Value);if(!Id)return;FrontId=*Id;SelectedObjective={};}
     else if(Field==TEXT("operation")){const auto*Id=Definitions.Find(Value);if(!Id)return;DefinitionId=*Id;}
-    else if(Field==TEXT("objective")){const auto*Id=Objectives.Find(Value);ObjectiveId=Id?*Id:FOGContentId();}
+    else if(Field==TEXT("objective")){const auto*Id=Objectives.Find(Value);if(!Id && Value!=TEXT("No separate objective"))return;SelectedObjective=Id?*Id:FOGMilitaryObjectiveChoice{};}
     else return;
     ClearReview();Feedback.Reset();Rebuild();
 }
@@ -289,7 +326,10 @@ void UOGNativeMilitaryWidget::Invoke(const FString& Action)
     if(Action==TEXT("cancel")||Action==TEXT("refresh")){ClearReview();Feedback.Reset();Rebuild();return;}
     if(Action!=TEXT("review")&&Action!=TEXT("confirm"))return;
     const auto PriorRequest=RequestId;
+    const auto PriorObjective=SelectedObjective;
     if(!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error)){ClearReview();Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();Rebuild();return;}
+    if (!(PriorObjective==SelectedObjective))
+    {ClearReview();Feedback=TEXT("The selected objective changed. Review the campaign again.");Rebuild();return;}
     FOGMilitaryOperationRequest Request;FOGMilitaryOperationReview Current;
     if(!ReadRequest(Request)||!FOGFactionWarService(*Store).ReviewMilitaryOperation(Request,Core->GetCanonicalWorldTick(),Core->GetOptionalPackageHost(),Current,Error))
     {ClearReview();Feedback=Error.IsEmpty()?TEXT("Choose a known front, an operation and the forces you intend to command."):FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();Rebuild();return;}
@@ -303,7 +343,12 @@ void UOGNativeMilitaryWidget::Invoke(const FString& Action)
     Command.SubjectId=Request.WarId;Command.TargetId=Request.FrontId;Command.TerritoryId=Request.TerritoryId;
     Command.LocationId=Request.LocationId;Command.DefinitionId=Request.DefinitionId;Command.Participants=Request.ArmyIds;Command.Opponents=Request.OpposingArmyIds;
     auto Payload=MakeShared<FJsonObject>();Payload->SetStringField(TEXT("military_review_witness"),Current.Witness);
-    if(Request.ObjectiveId.IsValid())Payload->SetStringField(TEXT("objective_id"),Request.ObjectiveId.ToString());
+    if(Request.ObjectiveId.IsValid())
+    {
+        Payload->SetStringField(TEXT("objective_id"),Request.ObjectiveId.ToString());
+        Payload->SetStringField(TEXT("objective_scope"),Request.ObjectiveScope.ToString());
+        if (Request.bDeclareObjective) Payload->SetBoolField(TEXT("declare_objective"),true);
+    }
     Command.PayloadJson.Reset();FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson));
     const auto PreviousOwner=Owner,PreviousHolding=HoldingId;FOGWorldStrategicCommandResult Result;bool Applied=false;
     {TGuardValue<bool> Busy(bBusy,true);Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error);}

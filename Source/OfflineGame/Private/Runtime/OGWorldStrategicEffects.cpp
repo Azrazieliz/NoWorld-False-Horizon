@@ -8,6 +8,7 @@
 #include "World/OGDomainCoreService.h"
 #include "World/OGDomainConceptSynthesis.h"
 #include "World/OGFactionWarService.h"
+#include "World/OGMilitaryObjectives.h"
 #include "World/OGGatheringDispatch.h"
 #include "Misc/SecureHash.h"
 #include "World/OGProjectService.h"
@@ -549,6 +550,7 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         Request.OrderId=Entity(P,TEXT("order_id"),C); FString Definition,Objective;
         if (!P->TryGetStringField(TEXT("definition_id"),Definition)) return false;
         Request.DefinitionId=FOGContentId(Definition); if (P->TryGetStringField(TEXT("objective_id"),Objective)) Request.ObjectiveId=FOGContentId(Objective);
+        if (!OGMilitaryObjectives::ReadIntent(P,Request,Error)) return false;
         if (!Entities(P,TEXT("army_ids"),C,Request.ArmyIds,Error) || !Entities(P,TEXT("opposing_army_ids"),C,Request.OpposingArmyIds,Error) ||
             !Entities(P,TEXT("facility_ids"),C,Request.FacilityIds,Error)) return false;
         FOGEntityId Operation; int64 Due=-1;

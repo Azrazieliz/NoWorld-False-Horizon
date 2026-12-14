@@ -15,6 +15,7 @@
 #include "World/OGDomainManagement.h"
 #include "World/OGDomainConstructionManagement.h"
 #include "World/OGFactionWarService.h"
+#include "World/OGMilitaryObjectives.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
@@ -86,6 +87,7 @@ bool CommandMilitaryRequest(const FOGEntityId& Ruler,const FOGWorldStrategicComm
     Request.ArmyIds=Command.Participants; Request.OpposingArmyIds=Command.Opponents;
     FString Objective;
     if (Payload->TryGetStringField(TEXT("objective_id"),Objective)) Request.ObjectiveId=FOGContentId(Objective);
+    if (!OGMilitaryObjectives::ReadIntent(Payload,Request,Error)) return false;
     if (!CommandId(Payload,TEXT("order_id"),Request.OrderId,Error)) return false;
     const TArray<TSharedPtr<FJsonValue>>* Facilities=nullptr;
     if (Payload->HasField(TEXT("facility_ids")))
@@ -205,6 +207,11 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     { Error = TEXT("Strategic commands require the live canonical session, its Ruler and a stable request identity."); return false; }
     TSharedPtr<FJsonObject> Payload;
     if (!CommandObject(Command.PayloadJson, Payload, Error)) return false;
+    if (Command.Action==EOGWorldStrategicAction::MilitaryOperation &&
+        (Payload->HasField(TEXT("objective_scope")) || Payload->HasField(TEXT("declare_objective"))) &&
+        (!Payload->HasField(TEXT("military_review_witness")) ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error)))
+    { if (Error.IsEmpty()) Error=TEXT("A scoped military objective requires the current reviewed command."); return false; }
     if (Command.Action==EOGWorldStrategicAction::CoreOperation &&
         (Payload->HasField(TEXT("concept_inputs")) || Payload->HasField(TEXT("construction_review_witness"))) &&
         !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error)) return false;

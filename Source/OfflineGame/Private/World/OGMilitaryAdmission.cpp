@@ -2,6 +2,7 @@
 #include "OGMilitaryLogisticsInternal.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGSovereigntyService.h"
+#include "OGMilitaryObjectives.h"
 
 namespace OGMilitaryAdmission
 {
@@ -17,6 +18,7 @@ bool Decode(const FRecord& State,FOGMilitaryOperationRequest& R,FString& Error)
     R.LocationId=Id(State,TEXT("location_id")); R.TerritoryId=Id(State,TEXT("territory_id"));
     FString Objective;
     if (State->TryGetStringField(TEXT("objective_id"),Objective)) R.ObjectiveId=FOGContentId(Objective);
+    if (!OGMilitaryObjectives::ReadIntent(State,R,Error)) return false;
     return (!State->HasField(TEXT("army_ids")) || Ids(State,TEXT("army_ids"),R.ArmyIds,Error)) &&
         (!State->HasField(TEXT("opposing_army_ids")) || Ids(State,TEXT("opposing_army_ids"),R.OpposingArmyIds,Error)) &&
         (!State->HasField(TEXT("facility_ids")) || Ids(State,TEXT("facility_ids"),R.FacilityIds,Error));
@@ -28,7 +30,8 @@ bool Same(const FOGMilitaryOperationRequest& A,const FOGMilitaryOperationRequest
     // and a facility/force ordinal can select a particular consequence.
     return A.OrderId==B.OrderId && A.IssuerId==B.IssuerId && A.WarId==B.WarId && A.FrontId==B.FrontId &&
         A.LocationId==B.LocationId && A.TerritoryId==B.TerritoryId && A.DefinitionId==B.DefinitionId &&
-        A.ObjectiveId==B.ObjectiveId && A.ArmyIds==B.ArmyIds && A.OpposingArmyIds==B.OpposingArmyIds &&
+        A.ObjectiveId==B.ObjectiveId && A.ObjectiveScope==B.ObjectiveScope &&
+        A.bDeclareObjective==B.bDeclareObjective && A.ArmyIds==B.ArmyIds && A.OpposingArmyIds==B.OpposingArmyIds &&
         A.FacilityIds==B.FacilityIds;
 }
 
@@ -178,7 +181,8 @@ bool Continue(IOGWorldStore& Store,const FOGEntityId& Operation,const FRecord& S
     FOGMilitaryOperationRequest R;
     R.OrderId=Id(State,TEXT("order_id")); R.WarId=Id(State,TEXT("war_id")); R.FrontId=Id(State,TEXT("front_id"));
     R.IssuerId=Id(State,TEXT("owner_id")); R.DefinitionId=FOGContentId(State->GetStringField(TEXT("definition_id")));
-    return Decode(State,R,Error) && Rejoin(Store,R,Own,Operation,State,At,Denied,Error);
+    if (!Decode(State,R,Error) || !Rejoin(Store,R,Own,Operation,State,At,Denied,Error)) return false;
+    return !Denied.IsEmpty() || OGMilitaryObjectives::RejoinUnpaid(Store,R,State,At,Denied,Error);
 }
 
 bool EnrolledScope(const FRecord& State,const FOGArmyRecord& Army,FOGEntityId& Out)
