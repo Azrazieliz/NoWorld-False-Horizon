@@ -11,6 +11,7 @@
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGIndividualDecisionPolicy.h"
 #include "OGIndividualObservation.h"
+#include "OGIndividualProvenance.h"
 
 using namespace OGMilitaryLogistics;
 
@@ -34,25 +35,6 @@ bool Fingerprint(const UOGIndividualAutonomyDefinition& Definition,FString& Out,
             Included.Add(Action.Interaction.Id); Data+=TEXT("\n")+Action.Interaction.Id.ToString()+TEXT("\n")+GraphSource;
         }
     Out=FMD5::HashAnsiString(*Data); return true;
-}
-bool SameProvenance(const TSharedPtr<FJsonObject>& Before,const TSharedPtr<FJsonObject>& Current)
-{
-    const TSharedPtr<FJsonObject>* OldPackages=nullptr; const TSharedPtr<FJsonObject>* NewPackages=nullptr;
-    const TArray<TSharedPtr<FJsonValue>>* OldSources=nullptr; const TArray<TSharedPtr<FJsonValue>>* NewSources=nullptr;
-    if (!Before->TryGetObjectField(TEXT("package_versions"),OldPackages) || !Current->TryGetObjectField(TEXT("package_versions"),NewPackages) ||
-        (*OldPackages)->Values.Num()!=(*NewPackages)->Values.Num() || !Before->TryGetArrayField(TEXT("definition_sources"),OldSources) ||
-        !Current->TryGetArrayField(TEXT("definition_sources"),NewSources)) return false;
-    for (const auto& Pair:(*OldPackages)->Values)
-    {
-        const TSharedPtr<FJsonObject>* Other=nullptr; const auto Original=Pair.Value->AsObject();
-        if (!Original || !(*NewPackages)->TryGetObjectField(Pair.Key,Other) ||
-            Original->GetNumberField(TEXT("version"))!=(*Other)->GetNumberField(TEXT("version")) ||
-            Original->GetStringField(TEXT("hash"))!=(*Other)->GetStringField(TEXT("hash"))) return false;
-    }
-    TArray<FString> Old,New;
-    for (const auto& Value:*OldSources) Old.Add(Value->AsString());
-    for (const auto& Value:*NewSources) New.Add(Value->AsString());
-    Old.Sort(); New.Sort(); return Old==New;
 }
 bool ValidateConsequences(const FOGIndividualActionConsequences& C,FString& Error)
 {
@@ -87,7 +69,7 @@ bool ReadProfile(IOGWorldStore& Store,const FOGEntityId& Runtime,TSharedPtr<FJso
     { Error=TEXT("The admitted individual objective/action source changed; its current action is preserved."); return false; }
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Error)) return false;
-    if (!SameProvenance(State->GetObjectField(TEXT("provenance")),Provenance))
+    if (!OGIndividualProvenance::Same(State->GetObjectField(TEXT("provenance")),Provenance))
     { Error=TEXT("The individual's admitted source closure is unavailable or changed; original action history is retained."); return false; }
     return true;
 }

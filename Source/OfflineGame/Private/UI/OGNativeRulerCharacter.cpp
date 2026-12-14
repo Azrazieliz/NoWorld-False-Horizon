@@ -73,6 +73,8 @@ FString HistoryCaption(FName Type)
 {
     FOGNativeUiLabel Label;
     if (UOGNativeUiContentDefinition::FindLabel(TEXT("event"),FOGContentId(Type.ToString()),Label)) return Label.Label.ToString();
+    if (Type==TEXT("dispatch.return_ordered")) return TEXT("Ordered to return from Dispatch");
+    if (Type==TEXT("dispatch.participants_recovered")) return TEXT("Dispatch recovery interval ended");
     if (Type==TEXT("character_acquired") || Type==TEXT("gacha_pull")) return TEXT("Manifestation acquired");
     if (Type==TEXT("character_development_applied")) return TEXT("Development completed");
     if (Type==TEXT("equipment_changed")) return TEXT("Equipment changed");

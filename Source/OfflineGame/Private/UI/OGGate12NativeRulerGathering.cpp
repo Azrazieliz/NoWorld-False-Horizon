@@ -3,6 +3,10 @@
 #include "Engine/GameInstance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Persistence/OGWorldStore.h"
+#include "UI/OGNativeUiContent.h"
+#include "UI/OGReportPresentation.h"
+#include "UI/OGUiViewModelService.h"
 
 namespace
 {
@@ -24,24 +28,73 @@ const TCHAR* DispatchTypeName(EOGDispatchType Type)
     }
 }
 
-FString CopyName(const UOGGate12RulerSessionSubsystem& Session,const FOGEntityId& Id)
+// A command relationship is not an entitlement to inspect an individual's
+// private dossier. Cache only the visible spelling for this one projection.
+struct FDispatchLabels
 {
-    for (const auto& Identity:Session.OwnedRoster)
-        for (int32 I=0;I<Identity.Manifestations.Num();++I)
-            if (Identity.Manifestations[I].ManifestationId==Id)
-            {
-                const FString Name=Identity.DisplayNameKey.IsEmpty()?Identity.IdentityId.ToString():Identity.DisplayNameKey;
-                return Identity.Manifestations.Num()==1?Name:Name+FString::Printf(TEXT(" / copy %d"),I+1);
-            }
-    return TEXT("Assigned character / ")+Id.ToString();
-}
+    IOGWorldStore& Store;
+    FOGEntityId Ruler;
+    int64 Tick;
+    TMap<FOGEntityId,FString> Names;
+    int32 AnonymousCount=0;
 
-FString PartyName(const UOGGate12RulerSessionSubsystem& Session,const TArray<FOGEntityId>& Participants)
-{
-    TArray<FString> Names;
-    for (const auto& Participant:Participants) Names.Add(CopyName(Session,Participant));
-    return FString::Join(Names,TEXT(", "));
-}
+    FDispatchLabels(IOGWorldStore& InStore,const UOGGate12RulerSessionSubsystem& Session,int64 InTick)
+        : Store(InStore), Ruler(Session.BoundRulerId), Tick(InTick)
+    {
+        int32 Index=0;
+        for (const auto& Identity:Session.OwnedRoster)
+        {
+            ++Index;
+            FString Display=Identity.DisplayNameKey;
+            if (Display.IsEmpty() || Display==Identity.IdentityId.ToString())
+                Display=FString::Printf(TEXT("Character %d"),Index);
+            const FString Title=UOGNativeUiContentDefinition::LabelOr(TEXT("identity"),Identity.IdentityId,
+                FText::FromString(Display)).ToString();
+            for (int32 I=0;I<Identity.Manifestations.Num();++I)
+            {
+                const auto& Copy=Identity.Manifestations[I];
+                FString Label=Title;
+                if (Identity.Manifestations.Num()>1) Label+=FString::Printf(TEXT(" / copy %d"),I+1);
+                if (!Copy.BuildLabel.IsEmpty()) Label+=TEXT(" / ")+Copy.BuildLabel;
+                Names.Add(Copy.ManifestationId,MoveTemp(Label));
+            }
+        }
+    }
+
+    FString Name(const FOGEntityId& Member)
+    {
+        if (const auto* Cached=Names.Find(Member)) return *Cached;
+        FString Label,Error;
+        int64 Newest=-1;
+        for (const TCHAR* Spelling:{TEXT("display_name"),TEXT("entity.name"),TEXT("identity.name"),TEXT("name")})
+        {
+            FOGKnowledgeFactRecord Fact;
+            bool Found=false,Visible=false;
+            if (!Store.TryReadKnowledgeFact(Ruler,FName(Spelling),Member,Found,Fact,Error))
+            { Label.Reset(); break; }
+            if (!Found || Fact.OwnerEntityId!=Ruler || Fact.SubjectEntityId!=Member || Fact.FactKey!=FName(Spelling) ||
+                Fact.BeliefState!=TEXT("confirmed") || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick ||
+                Fact.UpdatedWorldTick<=Newest) continue;
+            if (!FOGUiViewModelService::VerifyProjectedKnowledgeFact(Store,Fact,Tick,Visible,Error))
+            { Label.Reset(); break; }
+            if (!Visible) continue;
+            FString Candidate=FOGReportPresentation::KnowledgeText(Fact.ValueJson);
+            if (Candidate.IsEmpty()) continue;
+            Label=MoveTemp(Candidate);
+            Newest=Fact.UpdatedWorldTick;
+        }
+        if (Label.IsEmpty()) Label=FString::Printf(TEXT("Party member %d"),++AnonymousCount);
+        Names.Add(Member,Label);
+        return Label;
+    }
+
+    FString Party(const TArray<FOGEntityId>& Members)
+    {
+        TArray<FString> Labels;
+        for (const auto& Member:Members) Labels.Add(Name(Member));
+        return FString::Join(Labels,TEXT(", "));
+    }
+};
 }
 
 void UOGGate12NativeRulerWidget::ResetGathering()
@@ -80,6 +133,7 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
     FOGGatheringDispatch Dispatch(*Store);
     FString Error;
     const int64 Tick=Core->GetCanonicalWorldTick();
+    FDispatchLabels Labels(*Store,Session,Tick);
     if (GatheringRequest.IsValid() && GatheringRecallOrder.IsValid())
     {
         FOGDispatchReview Review;
@@ -88,7 +142,7 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
         {
             AddMessage(Content,TEXT("CALL BACK THE PARTY?"),22,GatheringGold);
             AddMessage(Content,Review.Name,18,GatheringText);
-            AddMessage(Content,PartyName(Session,Review.ParticipantIds),17,GatheringText);
+            AddMessage(Content,Labels.Party(Review.ParticipantIds),17,GatheringText);
             AddMessage(Content,TEXT("Work stops now. Completed milestones and spent resources stay as they are."),17,GatheringText);
             for (const auto& Result:Review.Milestones) AddMessage(Content,Result,16,GatheringMuted);
             FString ReturnTime=TEXT("The party remains assigned until world tick ")+FText::AsNumber(Review.Deadline).ToString();
@@ -122,7 +176,7 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                 return;
             }
             AddMessage(Content,FString(DispatchTypeName(Order.Type))+TEXT("  /  ")+Review.Name,18,GatheringGold);
-            AddMessage(Content,PartyName(Session,Order.ParticipantEntityIds)+TEXT("\n")+Review.Outcome,17,GatheringText);
+            AddMessage(Content,Labels.Party(Order.ParticipantEntityIds)+TEXT("\n")+Review.Outcome,17,GatheringText);
             for (const auto& Result:Review.Milestones) AddMessage(Content,Result,16,GatheringMuted);
             if (Review.NextMilestone>=0)
                 AddMessage(Content,Review.NextMilestone<=Tick?FString(TEXT("Awaiting the next report.")):
@@ -154,7 +208,7 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                 Core->GetCanonicalWorldTick(),Fresh,Error) && Fresh.bCanStart && Fresh.Token==PendingGathering.Token)
         {
             AddMessage(Content,Fresh.Name,22,GatheringGold);
-            AddMessage(Content,PartyName(Session,Fresh.ParticipantIds)+TEXT("  /  ")+
+            AddMessage(Content,Labels.Party(Fresh.ParticipantIds)+TEXT("  /  ")+
                 DispatchTypeName(Fresh.Type),18,GatheringText);
             if (Fresh.Amount>0)
                 AddMessage(Content,Fresh.ResourceName+TEXT(" × ")+FText::AsNumber(Fresh.Amount).ToString(),18,GatheringText);
@@ -169,7 +223,7 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                 AddMessage(Content,Fresh.Briefing,17,GatheringText);
                 AddMessage(Content,Fresh.RiskDescription,16,GatheringMuted);
                 if (Fresh.Risk>Fresh.RiskTolerance)
-                    AddMessage(Content,TEXT("The authored risk policy calls for return without completing this order."),
+                    AddMessage(Content,TEXT("The risk exceeds the permitted level. This party will return without completing the order."),
                         16,GatheringMuted);
                 for (const FString& Objective:Fresh.ObjectiveNames)
                     AddMessage(Content,Objective,16,GatheringText);
@@ -191,24 +245,28 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
     { AddMessage(Content,TEXT("No dispatch orders are available from this holding."),16,GatheringMuted); return; }
 
     AddMessage(Content,FString::Printf(TEXT("DISPATCH PARTY / %d SELECTED"),GatheringParticipants.Num()),20,GatheringGold);
-    for (const auto& Participant:GatheringParticipants)
-        AddAction(Content,TEXT("REMOVE / ")+CopyName(Session,Participant),
-            TEXT("gathering/participant/")+Participant.ToString());
-
-    TSet<FOGEntityId> Assigned;
-    if (!FOGGatheringDispatch::ReadAssignedParticipants(*Store,Assigned,Error))
+    for (int32 I=0;I<GatheringParticipants.Num();++I)
     {
-        AddMessage(Content,Error,16,GatheringMuted);
+        const auto& Participant=GatheringParticipants[I];
+        const FString Name=Labels.Name(Participant);
+        AddAction(Content,FString::Printf(TEXT("%d. %s  /  REMOVE"),I+1,*Name),
+            TEXT("gathering/participant/")+Participant.ToString());
+        if (I>0)
+            AddAction(Content,TEXT("MOVE UP / ")+Name,TEXT("gathering/move-up/")+Participant.ToString());
+    }
+    TArray<FOGDispatchMember> Roster;
+    if (!FOGGatheringDispatch::ReadCommandRoster(*Store,Session.BoundRulerId,Tick,Roster,Error))
+    {
+        AddMessage(Content,TEXT("The available party list could not be refreshed."),16,GatheringMuted);
         return;
     }
-    for (const auto& Identity:Session.OwnedRoster)
-        for (const auto& Copy:Identity.Manifestations)
-        {
-            if (Copy.bLocked || Copy.ManifestationId==Session.SelectedManifestationId ||
-                GatheringParticipants.Contains(Copy.ManifestationId) || Assigned.Contains(Copy.ManifestationId)) continue;
-            AddAction(Content,TEXT("ADD / ")+CopyName(Session,Copy.ManifestationId),
-                TEXT("gathering/participant/")+Copy.ManifestationId.ToString());
-        }
+    for (const auto& Member:Roster)
+    {
+        if (Member.bLocked || Member.bAssigned || Member.EntityId==Session.SelectedManifestationId ||
+            GatheringParticipants.Contains(Member.EntityId)) continue;
+        AddAction(Content,TEXT("ADD / ")+Labels.Name(Member.EntityId),
+            TEXT("gathering/participant/")+Member.EntityId.ToString());
+    }
     if (GatheringParticipants.Contains(Session.SelectedManifestationId))
     {
         AddMessage(Content,TEXT("Remove the character you currently control from the party."),16,GatheringMuted);
@@ -233,6 +291,8 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
         if (Quote.bCanStart)
             AddAction(Content,Label,TEXT("gathering/review/")+Quote.DefinitionId.ToString());
         else AddMessage(Content,Label+TEXT(" / ")+Quote.Reason,16,GatheringMuted);
+        if (GatheringParticipants.IsEmpty())
+            AddAction(Content,TEXT("SUGGEST A PARTY / ")+Quote.Name,TEXT("gathering/suggest/")+Quote.DefinitionId.ToString());
     }
     if (!bVisibleOrder)
         AddMessage(Content,TEXT("No known orders are available for this character."),16,GatheringMuted);
@@ -291,6 +351,7 @@ void UOGGate12NativeRulerWidget::HandleGatheringAction(const FString& Action,UOG
         GatheringRecallOrder={}; GatheringRecallRevision=-1;
         const FString ParticipantPrefix=TEXT("gathering/participant/"),ReviewPrefix=TEXT("gathering/review/");
         const FString ReturnPrefix=TEXT("gathering/return-review/");
+        const FString MovePrefix=TEXT("gathering/move-up/"),SuggestPrefix=TEXT("gathering/suggest/");
         if (Action.StartsWith(ReturnPrefix))
         {
             FGuid Guid;
@@ -307,6 +368,31 @@ void UOGGate12NativeRulerWidget::HandleGatheringAction(const FString& Action,UOG
         }
         else if (Action==TEXT("gathering/newer")) GatheringHistoryPage=FMath::Max(0,GatheringHistoryPage-1);
         else if (Action==TEXT("gathering/older")) ++GatheringHistoryPage;
+        else if (Action.StartsWith(MovePrefix))
+        {
+            FGuid Guid;
+            if (!FGuid::Parse(Action.Mid(MovePrefix.Len()),Guid) || !Guid.IsValid()) return;
+            const int32 Index=GatheringParticipants.IndexOfByKey(FOGEntityId(Guid));
+            if (Index>0) GatheringParticipants.Swap(Index-1,Index);
+        }
+        else if (Action.StartsWith(SuggestPrefix) && GatheringParticipants.IsEmpty())
+        {
+            const auto* Definition=FOGGatheringDispatch::FindDefinition(FOGContentId(Action.Mid(SuggestPrefix.Len())));
+            const int64 Tick=Core->GetCanonicalWorldTick();
+            FOGGatheringDispatchQuote Visible,Suggestion;
+            if (!Definition || Definition->LocationId!=Holding->RootLocationId ||
+                !Dispatch.PreviewParty(*Definition,Session.BoundRulerId,Holding->TerritoryId,{},Tick,Visible,Error) ||
+                !Visible.bVisible) return;
+            if (!Dispatch.SelectParty(*Definition,Session.BoundRulerId,Holding->TerritoryId,Tick,Suggestion,Error,
+                Session.SelectedManifestationId))
+                GatheringFeedback=TEXT("A party could not be suggested. Choose members manually.");
+            else if (Suggestion.bVisible && Suggestion.bCanStart)
+            {
+                GatheringParticipants=Suggestion.ParticipantIds;
+                GatheringFeedback=TEXT("Suggested party for ")+Suggestion.Name+TEXT(". Adjust the order or review it before dispatch.");
+            }
+            else GatheringFeedback=Suggestion.Reason.IsEmpty()?TEXT("No available party fits this order."):Suggestion.Reason;
+        }
         else if (Action.StartsWith(ParticipantPrefix))
         {
             FGuid Guid;
@@ -315,16 +401,12 @@ void UOGGate12NativeRulerWidget::HandleGatheringAction(const FString& Action,UOG
                 const FOGEntityId Participant(Guid);
                 if (GatheringParticipants.RemoveSingle(Participant)==0 && Participant!=Session.SelectedManifestationId)
                 {
-                    const bool bOwnedSelectable=Session.OwnedRoster.ContainsByPredicate([&](const auto& Identity)
-                    {
-                        return Identity.Manifestations.ContainsByPredicate([&](const auto& Copy)
-                        { return Copy.ManifestationId==Participant && !Copy.bLocked; });
-                    });
-                    bool Assigned=false;
-                    if (bOwnedSelectable && FOGGatheringDispatch::IsAssigned(
-                        *Store,Session.BoundRulerId,Participant,Assigned,Error) && !Assigned)
+                    TArray<FOGDispatchMember> Roster;
+                    if (FOGGatheringDispatch::ReadCommandRoster(*Store,Session.BoundRulerId,
+                        Core->GetCanonicalWorldTick(),Roster,Error) && Roster.ContainsByPredicate([&](const auto& Member)
+                        { return Member.EntityId==Participant && !Member.bLocked && !Member.bAssigned; }))
                         GatheringParticipants.Add(Participant);
-                    GatheringFeedback=Error;
+                    else GatheringFeedback=TEXT("That party member is no longer available.");
                 }
             }
         }

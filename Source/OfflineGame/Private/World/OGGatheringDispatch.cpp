@@ -614,7 +614,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     if (!Ruler.IsValid() || !Territory.IsValid() || !IsDistinctDispatchParty(Participants) || Tick<0 ||
         !Definition.ValidateDefinition(Error) || Definition.DurationTicks>=MAX_int64-Tick ||
         Definition.ParticipantRecoveryWorldTicks>=MAX_int64-Tick-Definition.DurationTicks)
-    { if (Error.IsEmpty()) Error=TEXT("Select an actual holding and distinct owned copies."); return false; }
+    { if (Error.IsEmpty()) Error=TEXT("Choose a holding and distinct party members."); return false; }
     Out.DefinitionId=Definition.DefinitionId; Out.ResourceId=Definition.ResourceId; Out.RulerId=Ruler;
     Out.ParticipantIds=Participants;
     if (Participants.Num()==1) Out.ParticipantId=Participants[0];
@@ -693,7 +693,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         if (!Out.Reason.IsEmpty()) break;
         bool Owned=false;
         if (!IsActiveOwned(Store,Ruler,Participant,Tick,Owned,Error)) return false;
-        if (!Owned) Out.Reason=TEXT("A selected participant is no longer an active owned copy.");
+        if (!Owned) Out.Reason=TEXT("A party member is no longer available to follow this order.");
         else if (Assigned.Contains(Participant)) Out.Reason=TEXT("A selected participant already has an active dispatch.");
         else
         {
@@ -778,38 +778,66 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     return true;
 }
 
+bool FOGGatheringDispatch::CanCommandMember(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGEntityId& Participant,int64 Tick,bool& Allowed,FString& Error)
+{
+    return IsActiveOwned(Store,Ruler,Participant,Tick,Allowed,Error);
+}
+
+bool FOGGatheringDispatch::ReadCommandRoster(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    int64 Tick,TArray<FOGDispatchMember>& Out,FString& Error)
+{
+    Out.Reset();
+    TSet<FOGEntityId> Roster,Assigned;
+    TArray<FOGEntityId> ContractRulers;
+    if (!FOGSovereigntyService(Store).ListContractRulers(Ruler,Tick,NAME_None,ContractRulers,Error) ||
+        !ReadAssignedParticipants(Store,Assigned,Error)) return false;
+    for (const auto& ContractRuler:ContractRulers)
+    {
+        TArray<FOGCharacterManifestationRecord> Copies;
+        if (!Store.ListCharacterManifestationsByOwner(ContractRuler,Copies,Error)) return false;
+        for (const auto& Copy:Copies)
+            if (Copy.OwningRulerId==ContractRuler && Copy.AcquisitionWorldTick>=0 &&
+                Copy.AcquisitionWorldTick<=Tick && Copy.IsLiveLifecycle()) Roster.Add(Copy.ManifestationId);
+    }
+    TArray<FOGWorldIndividualView> Individuals;
+    if (!FOGCharacterWorldStateService(Store).ListContractIndividuals(Ruler,Tick,Individuals,Error)) return false;
+    for (const auto& Individual:Individuals)
+        if (Individual.bAvailable) Roster.Add(Individual.EntityId);
+    TArray<FOGDispatchMember> Members;
+    for (const auto& Person:Roster)
+    {
+        bool Commandable=false,Found=false;
+        if (!CanCommandMember(Store,Ruler,Person,Tick,Commandable,Error)) return false;
+        if (!Commandable) continue;
+        FOGManifestationManagementMetadataRecord Metadata;
+        if (!Store.TryReadManifestationManagementMetadata(Person,Found,Metadata,Error)) return false;
+        auto& Entry=Members.AddDefaulted_GetRef();
+        Entry.EntityId=Person;
+        Entry.bAssigned=Assigned.Contains(Person);
+        Entry.bLocked=Found && Metadata.bLocked;
+    }
+    Members.Sort([](const auto& A,const auto& B){return A.EntityId.ToString()<B.EntityId.ToString();});
+    Out=MoveTemp(Members);
+    return true;
+}
+
 bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Definition,
     const FOGEntityId& Ruler, const FOGEntityId& Territory, int64 Tick,
-    FOGGatheringDispatchQuote& Out, FString& Error) const
+    FOGGatheringDispatchQuote& Out, FString& Error, const FOGEntityId& ExcludedParticipant) const
 {
     Out = {}; Error.Reset();
     if (!Ruler.IsValid() || !Territory.IsValid() || Tick < 0 || !Definition.ValidateDefinition(Error) ||
         Definition.DurationTicks >= MAX_int64 - Tick ||
         Definition.ParticipantRecoveryWorldTicks >= MAX_int64 - Tick - Definition.DurationTicks) return false;
-    TArray<FOGEntityId> Roster; TSet<FOGEntityId> Assigned;
-    TArray<FOGEntityId> ContractRulers;
-    if (!FOGSovereigntyService(Store).ListContractRulers(Ruler, Tick, NAME_None, ContractRulers, Error) ||
-        !ReadAssignedParticipants(Store, Assigned, Error)) return false;
-    for (const auto& ContractRuler : ContractRulers)
-    {
-        TArray<FOGCharacterManifestationRecord> ContractRoster;
-        if (!Store.ListCharacterManifestationsByOwner(ContractRuler, ContractRoster, Error)) return false;
-        for (const auto& Copy:ContractRoster) Roster.AddUnique(Copy.ManifestationId);
-    }
-    TArray<FOGWorldIndividualView> Individuals;
-    if (!FOGCharacterWorldStateService(Store).ListContractIndividuals(Ruler,Tick,Individuals,Error)) return false;
-    for (const auto& Individual:Individuals) if (Individual.bAvailable) Roster.AddUnique(Individual.EntityId);
-    Roster.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
+    TArray<FOGDispatchMember> Roster;
+    if (!ReadCommandRoster(Store,Ruler,Tick,Roster,Error)) return false;
     TArray<FOGEntityId> Available;
-    for (const auto& Participant : Roster)
+    for (const auto& Member:Roster)
     {
-        bool Owned = false, Committed = false, Found = false;
-        if (Assigned.Contains(Participant)) continue;
-        if (!IsActiveOwned(Store, Ruler, Participant, Tick, Owned, Error)) return false;
-        if (!Owned) continue;
-        FOGManifestationManagementMetadataRecord Metadata;
-        if (!Store.TryReadManifestationManagementMetadata(Participant, Found, Metadata, Error)) return false;
-        if (Found && Metadata.bLocked) continue;
+        const auto& Participant=Member.EntityId;
+        if (Member.bAssigned || Member.bLocked || Participant==ExcludedParticipant) continue;
+        bool Committed=false;
         if (!FOGProjectService::IsAssigneeCommitted(Store, Participant, Tick,
             Tick + Definition.DurationTicks + Definition.ParticipantRecoveryWorldTicks, {}, Committed, Error)) return false;
         if (!Committed) Available.Add(Participant);

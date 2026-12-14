@@ -1,6 +1,7 @@
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "World/OGGatheringDispatch.h"
+#include "World/OGDispatchService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -116,15 +117,14 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
         }
         else
         {
-            bool PartyOwned=true;
+            bool MayCommand=true;
             for (const auto& Participant:Candidate.Participants)
             {
-                bool Found=false; FOGCharacterManifestationRecord Copy;
-                if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
-                if (!Found || Copy.OwningRulerId!=C.ActorId || Copy.AcquisitionWorldTick>C.WorldTick)
-                { PartyOwned=false; break; }
+                if (!FOGGatheringDispatch::CanCommandMember(Store,C.ActorId,Participant,C.WorldTick,MayCommand,Error))
+                    return false;
+                if (!MayCommand) break;
             }
-            if (!PartyOwned)
+            if (!MayCommand)
             {
                 Row->SetBoolField(TEXT("can_start_now"),false); Row->SetBoolField(TEXT("complete_launch_admission"),false);
                 Row->SetStringField(TEXT("reason"),TEXT("The current perspective has no Dispatch authority over this selected party."));
@@ -181,7 +181,13 @@ bool FOGDispatchCandidateEvaluation::ProjectOwnedOrders(IOGWorldStore& Store,con
     if (Tick<0 || MaximumOrders<=0 || !Ruler(Store,Owner,Tick,Error)) return false;
     TArray<FOGEntityId> OrderIds;
     if (!Store.ListDispatchIds(Owner,false,OrderIds,Error)) return false;
-    OrderIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    // Current commands take precedence over past reports under a limited
+    // context grant. Preserve the store's newest-first order within each group.
+    TArray<FOGEntityId> Active;
+    if (!Store.ListDispatchIds(Owner,true,Active,Error)) return false;
+    TSet<FOGEntityId> Pending;
+    for (const auto& Id:Active) Pending.Add(Id);
+    OrderIds.StableSort([&](const auto& A,const auto& B){return Pending.Contains(A) && !Pending.Contains(B);});
     Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("schema"),TEXT("noworld.owned-dispatch-context.v1"));
     Out->SetStringField(TEXT("owner_id"),Owner.ToString());
     // Relevant retained records determine context identity. Merely advancing
@@ -195,9 +201,32 @@ bool FOGDispatchCandidateEvaluation::ProjectOwnedOrders(IOGWorldStore& Store,con
         bool Found=false; FOGDispatchRecord Order;
         if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
         if (!Found || Order.OwnerEntityId!=Owner || Order.StartWorldTick>Tick) continue;
-        FString Name,Report; FOGGatheringDispatch::ReadSummary(Order,Name,Report);
+        FString Name,Report;
         auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("dispatch_id"),Id.ToString());
-        Row->SetStringField(TEXT("target_id"),Order.TargetEntityId.ToString()); Row->SetArrayField(TEXT("participant_ids"),Ids(Order.ParticipantEntityIds));
+        if (FOGDispatchService::IsOwnedAuthoredDispatchPolicy(Order.AbortPolicyJson))
+        {
+            FOGDispatchReview Review;
+            if (!FOGGatheringDispatch(Store).ReviewOrder(Owner,Id,Tick,Review,Error)) return false;
+            Name=Review.Name; Report=Review.Outcome;
+            Row->SetBoolField(TEXT("returning"),Review.bReturning);
+            if (Review.NextMilestone>=0) Row->SetStringField(TEXT("next_milestone_tick_exact"),LexToString(Review.NextMilestone));
+            if (Review.RecoveryUntil>=0) Row->SetStringField(TEXT("recovering_until_tick_exact"),LexToString(Review.RecoveryUntil));
+            TArray<TSharedPtr<FJsonValue>> Milestones;
+            for (const auto& Summary:Review.Milestones) Milestones.Add(MakeShared<FJsonValueString>(Summary));
+            Row->SetArrayField(TEXT("committed_milestones"),Milestones);
+        }
+        // The issuing party may be exploring a place not yet discovered.
+        // Owning an order does not grant hidden destination knowledge.
+        bool Visible=Order.Type==EOGDispatchType::Gathering;
+        if (!Visible && Order.TargetEntityId.IsValid())
+        {
+            bool Known=false; EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+            if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Owner,Order.TargetEntityId,Known,Level,Error,Tick))
+                return false;
+            Visible=Known && Level!=EOGLocationKnowledgeLevel::Unknown;
+        }
+        if (Visible && Order.TargetEntityId.IsValid()) Row->SetStringField(TEXT("target_id"),Order.TargetEntityId.ToString());
+        Row->SetArrayField(TEXT("participant_ids"),Ids(Order.ParticipantEntityIds));
         Row->SetStringField(TEXT("status"),Status(Order.Status)); Row->SetStringField(TEXT("outcome_state"),Order.OutcomeState.ToString());
         Row->SetStringField(TEXT("name"),Name); Row->SetStringField(TEXT("actual_report_summary"),Report);
         Row->SetStringField(TEXT("start_world_tick_exact"),LexToString(Order.StartWorldTick));
@@ -216,20 +245,60 @@ bool FOGDispatchCandidateEvaluation::ProjectOwnedParticipants(IOGWorldStore& Sto
     if (Tick<0 || MaximumParticipants<=0 || !Ruler(Store,Owner,Tick,Error)) return false;
     TArray<FOGCharacterManifestationRecord> Copies;
     if (!Store.ListCharacterManifestationsByOwner(Owner,Copies,Error)) return false;
-    Copies.Sort([](const auto& A,const auto& B){return A.ManifestationId.ToString()<B.ManifestationId.ToString();});
-    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("schema"),TEXT("noworld.owned-dispatch-roster.v1"));
-    Out->SetStringField(TEXT("owner_id"),Owner.ToString()); Out->SetBoolField(TEXT("complete"),Copies.Num()<=MaximumParticipants);
-    TArray<TSharedPtr<FJsonValue>> Rows; int32 Examined=0;
+    TArray<FOGDispatchMember> CommandRoster;
+    if (!FOGGatheringDispatch::ReadCommandRoster(Store,Owner,Tick,CommandRoster,Error)) return false;
+    TMap<FOGEntityId,const FOGCharacterManifestationRecord*> Direct;
+    TMap<FOGEntityId,const FOGDispatchMember*> Members;
+    TArray<FOGEntityId> People;
     for (const auto& Copy:Copies)
+        if (Copy.OwningRulerId==Owner && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick)
+        {
+            Direct.Add(Copy.ManifestationId,&Copy);
+            People.Add(Copy.ManifestationId);
+        }
+    for (const auto& Member:CommandRoster)
     {
-        if (Examined++>=MaximumParticipants)
-        { Out->SetStringField(TEXT("first_unexamined_manifestation_id"),Copy.ManifestationId.ToString()); break; }
-        if (Copy.OwningRulerId!=Owner || Copy.AcquisitionWorldTick>Tick) continue;
-        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("manifestation_id"),Copy.ManifestationId.ToString());
-        Row->SetStringField(TEXT("identity_id"),Copy.IdentityId.ToString()); Row->SetStringField(TEXT("active_version_id"),Copy.ActiveVersionId.ToString());
-        Row->SetStringField(TEXT("lifecycle"),Copy.LifecycleState.ToString()); Row->SetStringField(TEXT("build_label"),Copy.BuildLabel);
-        Row->SetStringField(TEXT("acquisition_world_tick_exact"),LexToString(Copy.AcquisitionWorldTick));
-        Row->SetBoolField(TEXT("launch_availability_evaluated"),false); Rows.Add(MakeShared<FJsonValueObject>(Row));
+        Members.Add(Member.EntityId,&Member);
+        if (!Direct.Contains(Member.EntityId)) People.Add(Member.EntityId);
     }
-    Out->SetArrayField(TEXT("manifestations"),Rows); return true;
+    const auto Ready=[&](const FOGEntityId& Id)
+    {
+        const auto* Member=Members.FindRef(Id);
+        return Member && !Member->bAssigned && !Member->bLocked;
+    };
+    People.Sort([&](const auto& A,const auto& B)
+    { return Ready(A)!=Ready(B)?Ready(A):A.ToString()<B.ToString(); });
+    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("schema"),TEXT("noworld.owned-dispatch-roster.v1"));
+    Out->SetStringField(TEXT("owner_id"),Owner.ToString()); Out->SetBoolField(TEXT("complete"),People.Num()<=MaximumParticipants);
+    TArray<TSharedPtr<FJsonValue>> Rows,Contracts; int32 Examined=0;
+    for (const auto& Person:People)
+    {
+        const auto* Copy=Direct.FindRef(Person);
+        if (Examined++>=MaximumParticipants)
+        {
+            Out->SetStringField(Copy?TEXT("first_unexamined_manifestation_id"):TEXT("first_unexamined_contract_id"),Person.ToString());
+            break;
+        }
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetBoolField(TEXT("commandable_now"),Members.Contains(Person));
+        Row->SetBoolField(TEXT("available_for_review"),Ready(Person));
+        Row->SetBoolField(TEXT("launch_availability_evaluated"),false);
+        if (!Copy)
+        {
+            // A subordinate's contract grants command, never ownership,
+            // private build details or an owned-manifestation operand.
+            Row->SetStringField(TEXT("participant_id"),Person.ToString());
+            Contracts.Add(MakeShared<FJsonValueObject>(Row));
+            continue;
+        }
+        Row->SetStringField(TEXT("manifestation_id"),Person.ToString());
+        Row->SetStringField(TEXT("identity_id"),Copy->IdentityId.ToString());
+        Row->SetStringField(TEXT("active_version_id"),Copy->ActiveVersionId.ToString());
+        Row->SetStringField(TEXT("lifecycle"),Copy->LifecycleState.ToString()); Row->SetStringField(TEXT("build_label"),Copy->BuildLabel);
+        Row->SetStringField(TEXT("acquisition_world_tick_exact"),LexToString(Copy->AcquisitionWorldTick));
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Out->SetArrayField(TEXT("manifestations"),Rows);
+    Out->SetArrayField(TEXT("dispatch_contracts"),Contracts);
+    return true;
 }

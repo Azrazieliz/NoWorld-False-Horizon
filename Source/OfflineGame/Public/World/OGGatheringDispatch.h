@@ -140,6 +140,14 @@ struct OFFLINEGAME_API FOGGatheringDispatchQuote
     int32 MinimumPartySize=1,MaximumPartySize=1;
 };
 
+/** An actual command relationship, not acquisition or transfer of ownership.
+ * Mission-specific obligations are still examined by PreviewParty at issue. */
+struct OFFLINEGAME_API FOGDispatchMember
+{
+    FOGEntityId EntityId;
+    bool bAssigned=false, bLocked=false;
+};
+
 /** Owner-only projection. A return ends future work, not the existing
  * journey, recovery interval, or any already committed World consequences. */
 struct OFFLINEGAME_API FOGDispatchReview
@@ -161,10 +169,15 @@ public:
     bool PreviewParty(const UOGGatheringDispatchDefinition& Definition,const FOGEntityId& Ruler,
         const FOGEntityId& Territory,const TArray<FOGEntityId>& Participants,int64 Tick,
         FOGGatheringDispatchQuote& Out,FString& Error) const;
+    static bool CanCommandMember(IOGWorldStore& Store,const FOGEntityId& Ruler,
+        const FOGEntityId& Participant,int64 Tick,bool& Allowed,FString& Error);
+    static bool ReadCommandRoster(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
+        TArray<FOGDispatchMember>& Out,FString& Error);
     /** Select a minimum feasible party from the actual available roster using
      * authored capability counts and party bounds, then quote the same mission. */
     bool SelectParty(const UOGGatheringDispatchDefinition& Definition,const FOGEntityId& Ruler,
-        const FOGEntityId& Territory,int64 Tick,FOGGatheringDispatchQuote& Out,FString& Error) const;
+        const FOGEntityId& Territory,int64 Tick,FOGGatheringDispatchQuote& Out,FString& Error,
+        const FOGEntityId& ExcludedParticipant={}) const;
     bool Start(const FOGGatheringDispatchQuote& Quote,const FOGEntityId& Request,
         FOGCanonicalClockRuntime& Clock,FString& Error);
     bool ReadOrders(const FOGEntityId& Ruler,TArray<FOGDispatchRecord>& Out,FString& Error) const;

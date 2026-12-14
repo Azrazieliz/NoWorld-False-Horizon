@@ -11,6 +11,7 @@
 #include "Random/OGDeterministicRng.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "OGSovereigntyJson.h"
+#include "OGIndividualProvenance.h"
 
 using namespace OGSovereigntyJson;
 
@@ -20,10 +21,100 @@ FOGEntityId LifeKey(const FOGEntityId& Entity) { return StableId(TEXT("individua
 FOGEntityId ContractKey(const FOGEntityId& Entity) { return StableId(TEXT("individual_contract"),Entity.ToString()); }
 FOGEntityId FollowupCause(const FOGEntityId& Transition,int64 Due)
 { return StableId(TEXT("individual_followup_due"),Transition.ToString()+TEXT(":")+LexToString(Due)); }
+// Preserve the historical causal key: the application marker also binds the exact
+// relationship rule. Even a blocked attempt with no state must remain idempotent.
 FOGEntityId RelationshipKey(FOGEntityId A,FOGEntityId B,const FOGContentId& Type,bool Symmetric)
 {
     if (Symmetric && A.ToString()>B.ToString()) Swap(A,B);
     return StableId(TEXT("relationship_state"),A.ToString()+TEXT(":")+B.ToString()+TEXT(":")+Type.ToString());
+}
+// A pre-split row may contain surviving facts from several rules. The last
+// row direction is not evidence that every earlier fact shared it. Keep
+// ambiguous originals intact rather than exposing or relabelling them.
+bool LegacyFactsMatch(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,const FOGEntityId& First,
+    const FOGEntityId& Second,const FOGContentId& Type,bool Symmetric,int64 Tick,FString& Error)
+{
+    const TSharedPtr<FJsonObject>* Facts=nullptr; const TSharedPtr<FJsonObject>* LastRule=nullptr;
+    if (!State->TryGetObjectField(TEXT("facts"),Facts) || !State->TryGetObjectField(TEXT("provenance"),LastRule)) return false;
+    TSet<FOGEntityId> Confirmed;
+    for (const auto& Pair:(*Facts)->Values)
+    {
+        FOGEntityId IdOfReceipt;
+        if (!Pair.Value || Pair.Value->Type!=EJson::Object || !Id(Pair.Value->AsObject(),TEXT("receipt_id"),IdOfReceipt)) return false;
+        if (Confirmed.Contains(IdOfReceipt)) continue;
+        FOGWorldEvent Receipt; bool Found=false; TSharedPtr<FJsonObject> Source;
+        FOGEntityId A,B; FString SavedType;
+        if (!Store.TryReadWorldEvent(IdOfReceipt,Found,Receipt,Error) || !Found || Receipt.WorldTick<0 || Receipt.WorldTick>Tick ||
+            Receipt.EventType!=TEXT("relationship.resolved") || !Read(Receipt.PayloadJson,Source,Error) ||
+            !Id(Source,TEXT("first_id"),A) || !Id(Source,TEXT("second_id"),B) || A!=Receipt.PrimaryEntity ||
+            !((A==First && B==Second) || (Symmetric && A==Second && B==First)) ||
+            !Source->TryGetStringField(TEXT("relationship_type_id"),SavedType) || SavedType!=Type.ToString()) return false;
+        if (Source->HasField(TEXT("symmetric")))
+        {
+            bool Mutual=false;
+            if (!Source->TryGetBoolField(TEXT("symmetric"),Mutual) || Mutual!=Symmetric) return false;
+        }
+        else
+        {
+            const TSharedPtr<FJsonObject>* Recorded=nullptr;
+            if (!Source->TryGetObjectField(TEXT("definition_provenance"),Recorded)) return false;
+            if (!OGIndividualProvenance::Same(*Recorded,*LastRule))
+            {
+                FString RuleName;
+                if (!Source->TryGetStringField(TEXT("rule_id"),RuleName)) return false;
+                auto* Library=UOGDefinitionLibrary::Get(); TSharedPtr<FJsonObject> Actual;
+                auto* Rule=Library?Cast<UOGIndividualRelationshipRuleDefinition>(Library->Resolve(
+                    UOGIndividualRelationshipRuleDefinition::SystemId(),FOGContentId(RuleName))):nullptr;
+                if (!Rule || Rule->bSymmetric!=Symmetric || Rule->RelationshipTypeId!=Type ||
+                    !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,nullptr,Actual,Error) ||
+                    !OGIndividualProvenance::Same(*Recorded,Actual)) return false;
+            }
+        }
+        Confirmed.Add(IdOfReceipt);
+    }
+    return true;
+}
+// A directed A->B and a mutual A<->B used to alias when A sorted first.
+// Keep the identity of every existing matching row (reports refer to it).
+// Newly created mutual rows and directed rows displaced by retained mutual
+// state use separate keys. Never copy facts from the other relationship.
+bool LoadRelationship(IOGWorldStore& Store,const FOGEntityId& First,const FOGEntityId& Second,
+    const FOGContentId& Type,bool Symmetric,int64 Tick,FOGEntityId& Key,bool& Found,
+    TSharedPtr<FJsonObject>& State,FString& Error)
+{
+    Key=RelationshipKey(First,Second,Type,Symmetric);
+    const auto Legacy=Key;
+    auto ReadRow=[&](bool& Mutual)
+    {
+        if (!Load(Store,Key,TEXT("relationship_state"),Found,State,Error)) return false;
+        if (!Found) return true;
+        FOGEntityId A,B; FString SavedType;
+        if (!Id(State,TEXT("first_id"),A) || !Id(State,TEXT("second_id"),B) ||
+            !State->TryGetStringField(TEXT("type_id"),SavedType) || SavedType!=Type.ToString() ||
+            !State->TryGetBoolField(TEXT("symmetric"),Mutual) ||
+            !((A==First && B==Second) || (Mutual && A==Second && B==First) ||
+                (Symmetric && Key==Legacy && A==Second && B==First)) ||
+            (Key==Legacy && RelationshipKey(A,B,Type,Mutual)!=Legacy))
+        { Error=TEXT("Retained relationship identity does not match its participants, type or direction."); return false; }
+        return true;
+    };
+    bool Mutual=false;
+    if (!ReadRow(Mutual)) return false;
+    if ((Found && Mutual!=Symmetric) || (!Found && Symmetric))
+    {
+        Key=StableId(Symmetric?TEXT("relationship_mutual"):TEXT("relationship_directed"),Legacy.ToString());
+        if (!ReadRow(Mutual)) return false;
+        if (Found && Mutual!=Symmetric)
+        { Error=TEXT("A retained relationship belongs to a different direction."); return false; }
+    }
+    int64 Updated=0;
+    if (Found && (!Integer(State,TEXT("updated_world_tick"),Updated,-1) || Updated<0 || Updated>Tick))
+    { Error=TEXT("Relationship facts require their retained causal chronology."); return false; }
+    bool DirectionBound=false;
+    if (Found && Key==Legacy && (!State->TryGetBoolField(TEXT("direction_bound"),DirectionBound) || !DirectionBound) &&
+        !LegacyFactsMatch(Store,State,First,Second,Type,Symmetric,Updated,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Historical relationship facts cannot be attributed to one direction. Original state is unchanged."); return false; }
+    return true;
 }
 bool Flag(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key)
 { bool Value=false; Object->TryGetBoolField(Key,Value); return Value; }
@@ -386,6 +477,11 @@ bool ProjectedRelationship(IOGWorldStore& Store,const UOGIndividualRelationshipR
     Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("rule_id"),Rule.DefinitionId.ToString());
     Payload->SetStringField(TEXT("source_event_id"),Source.ToString()); Payload->SetStringField(TEXT("first_id"),Context.ActorId.ToString());
     Payload->SetStringField(TEXT("second_id"),Context.TargetId.ToString()); Payload->SetStringField(TEXT("relationship_type_id"),Rule.RelationshipTypeId.ToString());
+    FOGEntityId Key; bool Found=false; TSharedPtr<FJsonObject> Current;
+    if (!LoadRelationship(Store,Context.ActorId,Context.TargetId,Rule.RelationshipTypeId,Rule.bSymmetric,
+        Context.WorldTick,Key,Found,Current,Error)) return false;
+    Payload->SetStringField(TEXT("relationship_id"),Key.ToString());
+    Payload->SetBoolField(TEXT("symmetric"),Rule.bSymmetric);
     FOGWorldEvent ActualSource; TSharedPtr<FJsonObject> SourcePayload; FOGEntityId Root;
     if (!Event(Store,Source,Context.WorldTick,ActualSource,SourcePayload,Error) ||
         !RootCause(Store,ActualSource,SourcePayload,Context.WorldTick,Root,Error)) return false;
@@ -1029,11 +1125,10 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
 bool FOGCharacterWorldStateService::ReadRelationship(const FOGEntityId& First,const FOGEntityId& Second,
     const FOGContentId& TypeId,bool bSymmetric,int64 WorldTick,bool& bOutFound,FString& OutStateJson,FString& OutError) const
 {
-    OutStateJson=TEXT("{}"); TSharedPtr<FJsonObject> State;
-    if (!Load(Store,RelationshipKey(First,Second,TypeId,bSymmetric),TEXT("relationship_state"),bOutFound,State,OutError)) return false;
-    int64 Tick=0;
-    if (!Integer(State,TEXT("updated_world_tick"),Tick)) return false;
-    if (bOutFound && Tick>WorldTick) { OutError=TEXT("Relationship facts cannot precede their retained causal event."); return false; }
+    bOutFound=false; OutStateJson=TEXT("{}"); TSharedPtr<FJsonObject> State;
+    if (!First.IsValid() || !Second.IsValid() || First==Second) return true;
+    FOGEntityId Key;
+    if (!LoadRelationship(Store,First,Second,TypeId,bSymmetric,WorldTick,Key,bOutFound,State,OutError)) return false;
     OutStateJson=Write(State); return true;
 }
 
@@ -1054,6 +1149,7 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     if (!CausalRule(Store,Source,SourceJson,Rule->System,RuleId,RelationshipKey(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric),WorldTick,{},Causal,OutError)) return false;
     auto Request=MakeShared<FJsonObject>(); Request->SetStringField(TEXT("rule_id"),RuleId.ToString());
     Request->SetStringField(TEXT("source_event_id"),SourceEventId.ToString()); Request->SetStringField(TEXT("first_id"),First.ToString()); Request->SetStringField(TEXT("second_id"),Second.ToString());
+    Request->SetStringField(TEXT("relationship_type_id"),Rule->RelationshipTypeId.ToString());
     bool Replayed=false; FOGWorldEvent Previous;
     if (!Store.TryReadWorldEvent(RequestId,Replayed,Previous,OutError)) return false;
     if (Replayed)
@@ -1067,6 +1163,25 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
             if (!Prior->TryGetStringField(Pair.Key,Value) || Value!=Pair.Value->AsString())
             { OutError=TEXT("The relationship request already names a different canonical consequence."); return false; }
         }
+        bool Symmetric=false;
+        if (!Mentions(Previous,Second) || !Mentions(Previous,SourceEventId) || Previous.WorldTick<Source.WorldTick ||
+            (Prior->HasField(TEXT("symmetric")) && (!Prior->TryGetBoolField(TEXT("symmetric"),Symmetric) || Symmetric!=Rule->bSymmetric)))
+        { OutError=TEXT("The retained relationship consequence does not match its source or direction."); return false; }
+        if (!Prior->HasField(TEXT("symmetric")))
+        {
+            const TSharedPtr<FJsonObject>* Recorded=nullptr; TSharedPtr<FJsonObject> Actual;
+            if (!Prior->TryGetObjectField(TEXT("definition_provenance"),Recorded) ||
+                !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Actual,OutError) ||
+                !OGIndividualProvenance::Same(*Recorded,Actual))
+            { if (OutError.IsEmpty()) OutError=TEXT("The historical relationship direction requires its original admitted rule."); return false; }
+        }
+        if (Prior->HasField(TEXT("relationship_id")))
+        {
+            FOGEntityId RecordedId,CurrentId; TSharedPtr<FJsonObject> Current; bool Found=false;
+            if (!Id(Prior,TEXT("relationship_id"),RecordedId) || !LoadRelationship(Store,First,Second,Rule->RelationshipTypeId,
+                Rule->bSymmetric,WorldTick,CurrentId,Found,Current,OutError) || !Found || RecordedId!=CurrentId)
+            { if (OutError.IsEmpty()) OutError=TEXT("The retained relationship receipt does not address this relation."); return false; }
+        }
         bOutApplied=true; return Transaction.Commit();
     }
     if (Causal.Found)
@@ -1076,17 +1191,14 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     }
     FOGWorldIndividualView A,B;
     if (!ReadIndividual(First,WorldTick,A,OutError) || !ReadIndividual(Second,WorldTick,B,OutError)) return false;
-    bool Found=false; FString BeforeJson;
-    if (!ReadRelationship(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric,WorldTick,Found,BeforeJson,OutError)) return false;
-    TSharedPtr<FJsonObject> Relationship;
-    if (!Read(BeforeJson,Relationship,OutError)) return false;
+    bool Found=false; FOGEntityId RelationshipId; TSharedPtr<FJsonObject> RelationshipInput;
+    if (!LoadRelationship(Store,First,Second,Rule->RelationshipTypeId,Rule->bSymmetric,WorldTick,
+        RelationshipId,Found,RelationshipInput,OutError)) return false;
     FOGStrategicRuleContext Context; Context.ActorId=First; Context.SubjectId=First; Context.TargetId=Second;
     Context.LocationId=A.LocationId; Context.WorldTick=WorldTick; Context.PackageHost=Host; Context.Evidence=MakeShared<FJsonObject>();
     if (!BuildIndividualFacts(First,WorldTick,Context.Facts,OutError)) return false;
     TSharedPtr<FJsonObject> Other;
     if (!BuildIndividualFacts(Second,WorldTick,Other,OutError)) return false;
-    TSharedPtr<FJsonObject> RelationshipInput;
-    if (!Read(BeforeJson,RelationshipInput,OutError)) return false;
     Context.Facts->SetObjectField(TEXT("other"),Other); Context.Facts->SetObjectField(TEXT("relationship"),RelationshipInput);
     Context.Facts->SetObjectField(TEXT("source_outcome"),SourceJson); bool Eligible=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,Rule->EligibilityJson,Context,Eligible,OutError)) return false;
@@ -1097,16 +1209,11 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     if (!MarkCausalRule(Store,Causal,TEXT("resolving"),RequestId,WorldTick,OutError)) return false;
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,OutError)) return false;
-    auto Facts=Child(Relationship,TEXT("facts"));
     TSharedPtr<FJsonObject> ChangedFacts;
     if (!RelationshipChanges(*Rule,RelationshipInput,SourceEventId,RequestId,WorldTick,ChangedFacts,OutError)) return false;
-    for (const auto& Change:ChangedFacts->Values) Facts->SetField(Change.Key,Change.Value);
-    Relationship->SetStringField(TEXT("first_id"),First.ToString()); Relationship->SetStringField(TEXT("second_id"),Second.ToString());
-    Relationship->SetStringField(TEXT("type_id"),Rule->RelationshipTypeId.ToString()); Relationship->SetBoolField(TEXT("symmetric"),Rule->bSymmetric);
-    PutInteger(Relationship,TEXT("updated_world_tick"),WorldTick); Relationship->SetObjectField(TEXT("provenance"),Provenance);
     Request->SetObjectField(TEXT("definition_provenance"),Provenance);
     Request->SetStringField(TEXT("root_cause_event_id"),Causal.Root.ToString());
-    Request->SetStringField(TEXT("relationship_type_id"),Rule->RelationshipTypeId.ToString());
+    Request->SetStringField(TEXT("relationship_id"),RelationshipId.ToString());
     Request->SetBoolField(TEXT("symmetric"),Rule->bSymmetric);
     Request->SetObjectField(TEXT("changed_facts"),ChangedFacts);
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
@@ -1118,18 +1225,22 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
         WorldTick,FailureReason,A.ContractRulerId,Causal,OutError);
     if (!Spend(Store,Context.ActorId,Rule->Costs,WorldTick,OutError)) return false;
     // An effect may have resolved a different meaningful fact on this pair.
-    TSharedPtr<FJsonObject> CurrentRelationship;
-    if (!Load(Store,RelationshipKey(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric),TEXT("relationship_state"),Found,CurrentRelationship,OutError)) return false;
+    FOGEntityId CurrentId; TSharedPtr<FJsonObject> CurrentRelationship;
+    if (!LoadRelationship(Store,First,Second,Rule->RelationshipTypeId,Rule->bSymmetric,WorldTick,
+        CurrentId,Found,CurrentRelationship,OutError)) return false;
+    if (CurrentId!=RelationshipId)
+    { OutError=TEXT("Relationship identity changed while applying consequences."); return false; }
     auto CurrentFacts=Child(CurrentRelationship,TEXT("facts"));
     for (const auto& Change:ChangedFacts->Values) CurrentFacts->SetField(Change.Key,Change.Value);
     CurrentRelationship->SetStringField(TEXT("first_id"),First.ToString()); CurrentRelationship->SetStringField(TEXT("second_id"),Second.ToString());
     CurrentRelationship->SetStringField(TEXT("type_id"),Rule->RelationshipTypeId.ToString()); CurrentRelationship->SetBoolField(TEXT("symmetric"),Rule->bSymmetric);
+    CurrentRelationship->SetBoolField(TEXT("direction_bound"),true);
     PutInteger(CurrentRelationship,TEXT("updated_world_tick"),WorldTick); CurrentRelationship->SetObjectField(TEXT("provenance"),Provenance);
-    if (!Save(Store,RelationshipKey(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric),TEXT("relationship_state"),WorldTick,CurrentRelationship,OutError)) return false;
+    if (!Save(Store,RelationshipId,TEXT("relationship_state"),WorldTick,CurrentRelationship,OutError)) return false;
     if (!Rule->ReportSummary.IsEmpty() && A.ContractRulerId.IsValid())
     {
         auto ReportPayload=MakeShared<FJsonObject>(); ReportPayload->SetStringField(TEXT("summary"),Rule->ReportSummary.ToString());
-        ReportPayload->SetStringField(TEXT("relationship_id"),RelationshipKey(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric).ToString());
+        ReportPayload->SetStringField(TEXT("relationship_id"),RelationshipId.ToString());
         FOGEntityId Report;
         if (!FOGReportService(Store).CreateReport(A.ContractRulerId,RequestId,TEXT("relationship"),0,WorldTick,Write(ReportPayload),Report,OutError)) return false;
     }
