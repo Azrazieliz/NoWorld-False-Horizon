@@ -25,6 +25,7 @@
 #include "OGGate12NativeRulerWidget.generated.h"
 
 class FOGOptionalPackageHost;
+struct FOGSignedDeliverySet;
 
 class UVerticalBox;
 class UTextBlock;
@@ -256,6 +257,10 @@ private:
     // Untrusted staged Android documents; never canonical installation authority.
     FString ContentDeliveryStage;
     FGuid ContentDeliveryDiscardToken;
+    TSharedPtr<FOGSignedDeliverySet> ContentDeliverySet;
+    int32 LastStagedMemberCount=INDEX_NONE;
+    FString PendingContentTransferPath;
+    double NextContentTransferCheck=0.0;
     bool bContentPackageCommandInFlight=false;
     bool bContentPackagesRefresh=false;
     FOGNativeContentLibrary ContentLibrary;

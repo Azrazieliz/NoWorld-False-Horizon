@@ -1,9 +1,18 @@
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "Runtime/OGSignedDeliverySet.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Async/Async.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Containers/StringConv.h"
 #include "Dom/JsonObject.h"
 #include "EncryptionContextOpenSSL.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
+#include "IPlatformCrypto.h"
 #include "Misc/Base64.h"
+#include "Misc/Paths.h"
+#include "PlatformCryptoTypes.h"
+#include "Serialization/Archive.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -106,8 +115,21 @@ bool InstalledApkSha256(FString& Digest,FString& Error)
     return false;
 }
 
+bool DeliveryBytesHash(TArrayView<const uint8> Bytes,FString& Hash)
+{
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context) return false;
+    auto Hasher=Context->CreateSHA256Hasher();
+    uint8 Digest[32];
+    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
+        Hasher.Update(Bytes)!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success) return false;
+    Hash=BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower();
+    return true;
+}
+
 bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& TrustedKeys,
-    FOGTrustedOptionalPackageInstall& Decision,FString& BaseApk,FString& Error)
+    FOGTrustedOptionalPackageInstall& Decision,FString& BaseApk,FString& Error,FString* OutPayloadHash=nullptr)
 {
     TSharedPtr<FJsonObject> Outer;
     FString Schema,Key,Payload64,Signature64;
@@ -128,6 +150,8 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
     if (!Verifier.SetPublicKey(MakeArrayView(KeyBytes)) || !Verifier.IsReady() ||
         !Verifier.Verify(MakeArrayView(Payload),MakeArrayView(Signature)))
     { Error=TEXT("Content delivery signature verification failed."); return false; }
+    if (OutPayloadHash && !DeliveryBytesHash(MakeArrayView<const uint8>(Payload.GetData(),Payload.Num()),*OutPayloadHash))
+    { Error=TEXT("Could not verify the exact signed payload identity."); return false; }
 
     // The transport is ASCII JSON (escaped Unicode). No lossy UTF-8 conversion
     // or canonical reserialization occurs before signature verification.
@@ -209,6 +233,214 @@ bool FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(const FStrin
     if (!ActualApk.Equals(ExpectedApk,ESearchCase::CaseSensitive))
     { Error=TEXT("Content delivery targets a different application build."); return false; }
     Out=MoveTemp(Candidate);
+    return true;
+}
+
+namespace
+{
+bool ReadSetJsonSnapshot(const FString& Path,FString& Text,FString& Hash,FString& Error)
+{
+    if (FPlatformFileManager::Get().GetPlatformFile().IsSymlink(*Path)==ESymlinkResult::Symlink)
+    { Error=TEXT("Delivery staging cannot use links."); return false; }
+    TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Path));
+    const int64 Size=Reader?Reader->TotalSize():-1;
+    if (Size<=0 || Size>FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters)
+    { Error=TEXT("A delivery document is missing or too large."); return false; }
+    TArray<uint8> Raw;
+    Raw.SetNumUninitialized(static_cast<int32>(Size));
+    Reader->Serialize(Raw.GetData(),Size);
+    if (Reader->IsError() || !DeliveryBytesHash(MakeArrayView<const uint8>(Raw.GetData(),Raw.Num()),Hash))
+    { Error=TEXT("Could not verify the staged document."); return false; }
+    // Both files are ASCII from the production publisher. Hash and parse the
+    // very same snapshot; no NUL truncation or replacement-character decoding.
+    for (const uint8 Byte:Raw) if (!Byte || Byte>127)
+    { Error=TEXT("The collection document does not use the published encoding."); return false; }
+    const FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Raw.GetData()),Raw.Num());
+    Text=FString(Converted.Length(),Converted.Get());
+    return true;
+}
+
+bool SetDigest(const TSharedPtr<FJsonObject>& Object,const TCHAR* Field,FString& Digest)
+{
+    TArray<uint8> Bytes;
+    return StrictString(Object,Field,Digest) && DecodeHex32(Digest,Bytes);
+}
+}
+
+bool FOGSignedDeliverySet::IsFolder(const FString& Directory)
+{
+    return !Directory.IsEmpty() && IFileManager::Get().FileExists(*FPaths::Combine(Directory,TEXT("delivery_index.json")));
+}
+
+bool FOGSignedDeliverySet::IsOrdinal(const FString& Name)
+{
+    int32 Number=0;
+    return Name.Len()>=4 && Name.Len()<=10 && LexTryParseString(Number,*Name) && Number>0 &&
+        Name.Equals(FString::Printf(TEXT("%04d"),Number),ESearchCase::CaseSensitive);
+}
+
+TSharedPtr<FOGSignedDeliverySet> FOGSignedDeliverySet::Open(const FString& Directory,FString& Error)
+{
+    Error.Reset();
+    auto Set=MakeShared<FOGSignedDeliverySet>();
+    Set->Directory=Directory;
+    FString Index,Schema,Operation,ActualApk;
+    TSharedPtr<FJsonObject> Document;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!IsFolder(Directory) ||
+        !ReadSetJsonSnapshot(FPaths::Combine(Directory,TEXT("delivery_index.json")),Index,Set->IndexHash,Error) ||
+        !Set->IndexHash.Left(32).Equals(FPaths::GetCleanFilename(Directory),ESearchCase::IgnoreCase) ||
+        !ReadDeliveryObject(Index,Document,Error) ||
+        !StrictString(Document,TEXT("schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.signed-collection.v1"),ESearchCase::CaseSensitive) ||
+        !StrictString(Document,TEXT("operation"),Operation) ||
+        !Document->TryGetArrayField(TEXT("packages"),Rows) || !Rows || Rows->IsEmpty() ||
+        !SetDigest(Document,TEXT("base_apk_sha256"),Set->ApkHash) ||
+        !SetDigest(Document,TEXT("base_registry_sha256"),Set->RegistryHash) ||
+        !SetDigest(Document,TEXT("approved_public_key"),Set->ApprovedKey) ||
+        !ConfiguredKeys().ContainsByPredicate([&](const FString& Key)
+        { return Key.Equals(Set->ApprovedKey,ESearchCase::CaseSensitive); }))
+    { Error=TEXT("The delivery folder has no usable locator for this application."); return nullptr; }
+    Set->bUpdate=Operation.Equals(TEXT("compatible_single_package_change"),ESearchCase::CaseSensitive);
+    if ((Set->bUpdate && Rows->Num()!=1) ||
+        (!Set->bUpdate && !Operation.Equals(TEXT("initial_collection"),ESearchCase::CaseSensitive)))
+    { Error=TEXT("Unsupported collection operation."); return nullptr; }
+
+    TSet<FString> Seen;
+    for (const auto& Row:*Rows)
+    {
+        const TSharedPtr<FJsonObject>* Location=nullptr;
+        if (!Row || !Row->TryGetObject(Location) || !Location || !Location->IsValid())
+        { Error=TEXT("Malformed collection entry."); return nullptr; }
+        FMember Member;
+        Member.Locator=*Location;
+        const FString Ordinal=FString::Printf(TEXT("%04d"),Set->Members.Num()+1);
+        const FString Relative=TEXT("packages/")+Ordinal;
+        FString Folder,Delivery,Pak;
+        if (!StrictString(Member.Locator,TEXT("package_id"),Member.PackageId) || Member.PackageId.IsEmpty() ||
+            Seen.Contains(Member.PackageId) ||
+            !StrictInteger(Member.Locator,TEXT("version"),1,MAX_int32,Member.Version) ||
+            !StrictString(Member.Locator,TEXT("folder"),Folder) || !Folder.Equals(Relative,ESearchCase::CaseSensitive) ||
+            !StrictString(Member.Locator,TEXT("delivery"),Delivery) ||
+            !Delivery.Equals(Relative+TEXT("/delivery.json"),ESearchCase::CaseSensitive) ||
+            !StrictString(Member.Locator,TEXT("pak"),Pak) ||
+            !Pak.Equals(Relative+TEXT("/content.pak"),ESearchCase::CaseSensitive) ||
+            !SetDigest(Member.Locator,TEXT("delivery_sha256"),Member.EnvelopeHash) ||
+            !SetDigest(Member.Locator,TEXT("payload_sha256"),Member.PayloadHash) ||
+            !SetDigest(Member.Locator,TEXT("pak_sha256"),Member.ArtifactHash) ||
+            !SetDigest(Member.Locator,TEXT("manifest_sha256"),Member.ManifestHash))
+        { Error=TEXT("The collection has a missing, repeated or inconsistent entry."); return nullptr; }
+        // Never open paths supplied by the unsigned index.
+        Member.Folder=FPaths::Combine(Directory,Ordinal);
+        Seen.Add(Member.PackageId);
+        Set->Members.Add(MoveTemp(Member));
+    }
+    if (!FOGAuthenticatedPackageDelivery::MeasureInstalledApplicationSha256(ActualApk,Error) ||
+        !ActualApk.Equals(Set->ApkHash,ESearchCase::CaseSensitive))
+    { Error=TEXT("This collection targets a different application build."); return nullptr; }
+    return Set;
+}
+
+bool FOGSignedDeliverySet::ReadMember(const FMember& Member,FString& Envelope,FString& Archive,FString& Error) const
+{
+    Archive=FPaths::Combine(Member.Folder,TEXT("content.pak"));
+    IPlatformFile& Files=FPlatformFileManager::Get().GetPlatformFile();
+    FString Hash;
+    if (Files.IsSymlink(*Directory)==ESymlinkResult::Symlink ||
+        Files.IsSymlink(*Member.Folder)==ESymlinkResult::Symlink ||
+        Files.IsSymlink(*Archive)==ESymlinkResult::Symlink || Files.FileSize(*Archive)<=0 ||
+        !ReadSetJsonSnapshot(FPaths::Combine(Member.Folder,TEXT("delivery.json")),Envelope,Hash,Error) ||
+        !Hash.Equals(Member.EnvelopeHash,ESearchCase::CaseSensitive))
+    { Error=TEXT("A delivery document or archive is missing or changed. Select the same folder again."); return false; }
+    return true;
+}
+
+bool FOGSignedDeliverySet::IndexUnchanged(FString& Error) const
+{
+    FString Current;
+    const FString Index=FPaths::Combine(Directory,TEXT("delivery_index.json"));
+    const int64 Size=IFileManager::Get().FileSize(*Index);
+    return Size>0 && Size<=FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters &&
+        FPlatformFileManager::Get().GetPlatformFile().IsSymlink(*Index)!=ESymlinkResult::Symlink &&
+        FOGLocallyInstalledPackageProvider::HashFileSha256(Index,Current,Error) &&
+        IndexHash.Equals(Current,ESearchCase::CaseSensitive);
+}
+
+bool FOGSignedDeliverySet::ReviewNext(FString& Error)
+{
+    Error.Reset();
+    if (!IsReviewing() || !Members.IsValidIndex(CheckedCount)) return false;
+    const auto& Member=Members[CheckedCount];
+    if (ArchiveVerification.IsValid())
+    {
+        if (!ArchiveVerification.IsReady()) return true;
+        const bool bMatches=ArchiveVerification.Get();
+        ArchiveVerification=TFuture<bool>();
+        if (!bMatches)
+        { State=EState::Interrupted; Error=TEXT("The archive does not match the signed delivery."); return false; }
+        CheckedRevisions.Add(FOGContentId(Member.PackageId),TPair<int32,FString>(Member.Version,TEXT("sha256:")+Member.ArtifactHash));
+        if (++CheckedCount==Count())
+        { Token=FGuid::NewGuid(); State=EState::Ready; }
+        return true;
+    }
+    State=EState::Interrupted;
+    FString Envelope,Archive,TargetApk,PayloadHash,Actual,Registry;
+    FOGTrustedOptionalPackageInstall Expected;
+    TSharedPtr<FJsonObject> Manifest;
+    const TSharedPtr<FJsonObject>* Cooked=nullptr;
+    // The index key has to be in the APK trust store. Each signature below
+    // is checked against that exact key, not another key supplied by a row.
+    if (!ReadMember(Member,Envelope,Archive,Error) ||
+        !VerifyDeliveryEnvelope(Envelope,{ApprovedKey},Expected,TargetApk,Error,&PayloadHash) ||
+        !TargetApk.Equals(ApkHash,ESearchCase::CaseSensitive) ||
+        !PayloadHash.Equals(Member.PayloadHash,ESearchCase::CaseSensitive) ||
+        !Expected.PackageId.ToString().Equals(Member.PackageId,ESearchCase::CaseSensitive) ||
+        Expected.Version!=Member.Version || (Expected.PreviousVersion>0)!=bUpdate ||
+        !Expected.Sha256.Equals(Member.ArtifactHash,ESearchCase::CaseSensitive) ||
+        !ReadDeliveryObject(Expected.ManifestJson,Manifest,Error) ||
+        !Manifest->TryGetObjectField(TEXT("cooked_registry"),Cooked) || !Cooked || !Cooked->IsValid() ||
+        !SetDigest(*Cooked,TEXT("base_sha256"),Registry) || !Registry.Equals(RegistryHash,ESearchCase::CaseSensitive))
+    { if (Error.IsEmpty()) Error=TEXT("The staged content differs from its signed identity."); return false; }
+    const FTCHARToUTF8 Utf8(*Expected.ManifestJson);
+    if (!DeliveryBytesHash(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length()),Actual) ||
+        !Actual.Equals(Member.ManifestHash,ESearchCase::CaseSensitive) ||
+        !FOGLocallyInstalledPackageProvider::VerifyDistributionOrder(Expected,Member.Locator,CheckedRevisions,bUpdate,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The staged archive or dependency order is inconsistent."); return false; }
+    // At most one read in flight per review. Capture only immutable values:
+    // no widget, UObject, store or shared installer access from this worker.
+    ArchiveVerification=Async(EAsyncExecution::ThreadPool,[Archive,Hash=Member.ArtifactHash]()
+    {
+        FString Observed,Failure;
+        return FOGLocallyInstalledPackageProvider::HashFileSha256(Archive,Observed,Failure) &&
+            Observed.Equals(Hash,ESearchCase::CaseSensitive);
+    });
+    State=EState::Checking;
+    return true;
+}
+
+bool FOGSignedDeliverySet::BeginInstall(FString& Error)
+{
+    Error.Reset();
+    if (!IsReady() || !Token.IsValid() || !IndexUnchanged(Error))
+    { Error=TEXT("The selected set changed. Review it again."); return false; }
+    Token.Invalidate();
+    State=EState::Installing;
+    return true;
+}
+
+bool FOGSignedDeliverySet::InstallNext(UOGGameCoreSubsystem& Core,FString& Error)
+{
+    Error.Reset();
+    if (!IsInstalling() || !Members.IsValidIndex(InstalledCount)) return false;
+    State=EState::Interrupted;
+    const FMember& Member=Members[InstalledCount];
+    FString Envelope,Archive,Uri;
+    // Per-member reauthentication, current-revision checks, native receipts
+    // and canonical transaction. No aggregate rollback or activation implied.
+    if (!ReadMember(Member,Envelope,Archive,Error) ||
+        !Core.InstallAuthenticatedOptionalPackage(Envelope,Archive,Uri,Error)) return false;
+    ++InstalledCount;
+    State=InstalledCount==Count()?EState::Finished:EState::Installing;
     return true;
 }
 

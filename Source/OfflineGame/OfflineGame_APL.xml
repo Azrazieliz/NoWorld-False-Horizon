@@ -34,6 +34,8 @@ import java.io.OutputStream;
                   dst="$S(BuildDir)/src/com/epicgames/unreal/VolumeReceiver.java" />
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGExternalBackupStore.java"
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGExternalBackupStore.java" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGSignedDeliveryFolder.java"
+                  dst="$S(BuildDir)/src/com/epicgames/unreal/OGSignedDeliveryFolder.java" />
     </resourceCopies>
 
     <gameActivityClassAdditions>
@@ -42,6 +44,7 @@ public static native void nativeOGMediaVolumeChanged(int volume);
 private static final int OG_BACKUP_EXPORT_REQUEST = 8121;
 private static final int OG_BACKUP_IMPORT_REQUEST = 8122;
 private static final int OG_BACKUP_FOLDER_REQUEST = 8123;
+private static final int OG_DELIVERY_FOLDER_REQUEST = 8124;
 
 public void AndroidThunkJava_OGChooseBackupFolder()
 {
@@ -72,6 +75,8 @@ private static String OGBackupExportExpectedHash = "";
 private static String OGBackupImportDestination = "";
 private static String OGLastImportTarget = "";
 private static String OGImportProblem = "error";
+private static int OGExpectedPickerCode;
+private static volatile OGSignedDeliveryFolder OGDeliveryFolder;
 private static String OGImportExpectedSha256 = "";
 private static long OGImportMaximumBytes = 0;
 private static boolean OGBackupPickerClaimed = false;
@@ -84,11 +89,11 @@ private boolean OGBackupTransferPending()
     return "pending_export".equals(OGBackupTransferState) || "pending_import".equals(OGBackupTransferState);
 }
 
-private boolean OGClaimBackupPickerResult(String expected)
+private boolean OGClaimBackupPickerResult(String expected, int requestCode)
 {
     synchronized (OGBackupTransferLock)
     {
-        if (!expected.equals(OGBackupTransferState) || OGBackupPickerClaimed) return false;
+        if (!expected.equals(OGBackupTransferState) || requestCode != OGExpectedPickerCode || OGBackupPickerClaimed) return false;
         OGBackupPickerClaimed = true;
         return true;
     }
@@ -104,7 +109,7 @@ private void OGStartBackupPicker(Intent intent, int requestCode, String expected
         catch (RuntimeException error)
         {
             android.util.Log.w("NoWorld", "Android document picker could not open.", error);
-            if (OGClaimBackupPickerResult(expected))
+            if (OGClaimBackupPickerResult(expected, requestCode))
             {
                 OGBackupTransferDetail = "Android Files could not open. Try again when it is available.";
                 OGBackupTransferState = "error";
@@ -119,6 +124,8 @@ public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedN
     {
         if (OGBackupTransferPending()) return;
         OGLastImportTarget = "";
+        OGExpectedPickerCode = OG_BACKUP_EXPORT_REQUEST;
+        OGDeliveryFolder = null;
         OGBackupExportSource = sourcePath != null ? sourcePath : "";
         OGBackupExportExpectedHash = expectedCatalogHash != null ? expectedCatalogHash : "";
         OGBackupPickerClaimed = false;
@@ -145,6 +152,8 @@ public void AndroidThunkJava_OGImportCheckedDocument(String destinationPath, Str
         if (OGBackupTransferPending()) return;
         OGPublishedImportPath = "";
         OGLastImportTarget = destinationPath != null ? destinationPath : "";
+        OGExpectedPickerCode = OG_BACKUP_IMPORT_REQUEST;
+        OGDeliveryFolder = null;
         OGImportProblem = "error";
         try
         {
@@ -171,6 +180,38 @@ public void AndroidThunkJava_OGImportCheckedDocument(String destinationPath, Str
     intent.addCategory(Intent.CATEGORY_OPENABLE);
     intent.setType("*/*");
     OGStartBackupPicker(intent, OG_BACKUP_IMPORT_REQUEST, "pending_import");
+}
+
+public void AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String maximumDocument)
+{
+    synchronized (OGBackupTransferLock)
+    {
+        if (OGBackupTransferPending()) return;
+        OGExpectedPickerCode = OG_DELIVERY_FOLDER_REQUEST;
+        OGBackupPickerClaimed = false;
+        OGPublishedImportPath = "";
+        OGLastImportTarget = stagingRoot;
+        OGImportProblem = "error";
+        OGBackupTransferDetail = "";
+        OGDeliveryFolder = new OGSignedDeliveryFolder(getApplicationContext().getContentResolver(),
+                new File(stagingRoot), Long.parseLong(maximumDocument));
+        OGBackupTransferState = "pending_import";
+    }
+    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+    picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    OGStartBackupPicker(picker, OG_DELIVERY_FOLDER_REQUEST, "pending_import");
+}
+
+public void AndroidThunkJava_OGCancelDeliveryFolder()
+{
+    OGSignedDeliveryFolder transfer = OGDeliveryFolder;
+    if (transfer != null) transfer.cancel();
+}
+
+public String AndroidThunkJava_OGDeliveryFolderStatus()
+{
+    OGSignedDeliveryFolder transfer = OGDeliveryFolder;
+    return transfer == null ? "" : transfer.status();
 }
 
 // Measure the actual installed standalone base APK. Never hash an imported path.
@@ -449,7 +490,22 @@ if (requestCode == OG_BACKUP_FOLDER_REQUEST)
     OGExternalBackupStore.acceptFolder(this, resultCode, data);
 }
 
-if (requestCode == OG_BACKUP_EXPORT_REQUEST && OGClaimBackupPickerResult("pending_export"))
+if (requestCode == OG_DELIVERY_FOLDER_REQUEST && OGClaimBackupPickerResult("pending_import", requestCode))
+{
+    final OGSignedDeliveryFolder transfer = OGDeliveryFolder;
+    if (resultCode == RESULT_OK && data != null && data.getData() != null && transfer != null)
+    {
+        Uri folder = data.getData();
+        OGBackupDocumentIO.execute(() -> {
+            // Staging is not installation. No persisted tree permission,
+            // write access to the source, or generic save-import receipt.
+            OGBackupTransferState = transfer.stage(folder) ? "staged_collection" : "error";
+        });
+    }
+    else OGBackupTransferState = "cancelled";
+}
+
+if (requestCode == OG_BACKUP_EXPORT_REQUEST && OGClaimBackupPickerResult("pending_export", requestCode))
 {
     if (resultCode == RESULT_OK && data != null && data.getData() != null)
     {
@@ -480,7 +536,7 @@ if (requestCode == OG_BACKUP_EXPORT_REQUEST && OGClaimBackupPickerResult("pendin
     }
 }
 
-if (requestCode == OG_BACKUP_IMPORT_REQUEST && OGClaimBackupPickerResult("pending_import"))
+if (requestCode == OG_BACKUP_IMPORT_REQUEST && OGClaimBackupPickerResult("pending_import", requestCode))
 {
     if (resultCode == RESULT_OK && data != null && data.getData() != null)
     {

@@ -3,6 +3,7 @@
 #include "Runtime/OGOptionalPackageHost.h"
 
 struct FOGPackagedWorldRegion;
+class FJsonObject;
 
 /**
  * Native installer decision, supplied by authored content or an authenticated installation flow.
@@ -67,6 +68,12 @@ public:
      * means it still needs the ordinary install/repair transaction. */
     bool ReconcileAuthenticatedDelivery(IOGWorldStore& Store,const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak,FString& OutConfirmedUri,FString& OutError);
+    /** Compare a distribution locator's claimed edges with the authenticated
+     * manifest using the same dependency grammar as admission. For an initial
+     * set, every dependency must already have been independently verified. */
+    static bool VerifyDistributionOrder(const FOGTrustedOptionalPackageInstall& Expected,
+        const TSharedPtr<FJsonObject>& Locator,const TMap<FOGContentId,TPair<int32,FString>>& Earlier,
+        bool bSingleUpdate,FString& Error);
     bool ListRetainedRevisions(const FOGContentPackageRecord& Current,
         TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const;
     /** Select a retained exact revision using native receipt/bytes, without copying or changing owned World history. */

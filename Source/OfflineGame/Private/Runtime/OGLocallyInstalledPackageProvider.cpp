@@ -1306,6 +1306,41 @@ bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGCont
 }
 }
 
+bool FOGLocallyInstalledPackageProvider::VerifyDistributionOrder(const FOGTrustedOptionalPackageInstall& Expected,
+    const TSharedPtr<FJsonObject>& Locator,const TMap<FOGContentId,TPair<int32,FString>>& Earlier,
+    bool bSingleUpdate,FString& Error)
+{
+    TArray<FOGPackageDependencyRecord> Signed,Declared;
+    TArray<FTrustedDependencyPin> SignedPins,DeclaredPins;
+    if (!Expected.bAuthenticatedDelivery || !Locator || !Locator->HasTypedField<EJson::Array>(TEXT("dependencies")) ||
+        !ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Signed,Error,&SignedPins) ||
+        !ParseTrustedDependencies(SerializeReceipt(Locator),Expected.PackageId,Declared,Error,&DeclaredPins) ||
+        Signed.Num()!=Declared.Num() || SignedPins.Num()!=DeclaredPins.Num() || Earlier.Contains(Expected.PackageId))
+    { Error=TEXT("The collection does not match the authenticated dependency declarations."); return false; }
+    TMap<FOGContentId,int32> Minimum;
+    for (const auto& Edge:Declared) Minimum.Add(Edge.DependencyPackageId,Edge.MinimumVersion);
+    for (const auto& Edge:Signed)
+    {
+        const auto* Revision=Earlier.Find(Edge.DependencyPackageId);
+        if (Minimum.FindRef(Edge.DependencyPackageId)!=Edge.MinimumVersion ||
+            (!bSingleUpdate && (!Revision || Revision->Key<Edge.MinimumVersion)))
+        { Error=TEXT("The collection is missing an earlier required package revision."); return false; }
+    }
+    TMap<FOGContentId,FTrustedDependencyPin> Exact;
+    for (const auto& Pin:DeclaredPins) Exact.Add(Pin.Id,Pin);
+    for (const auto& Pin:SignedPins)
+    {
+        const auto* DeclaredPin=Exact.Find(Pin.Id);
+        const auto* Revision=Earlier.Find(Pin.Id);
+        if (!DeclaredPin || Pin.ExactVersion!=DeclaredPin->ExactVersion ||
+            !Pin.ExactContentHash.Equals(DeclaredPin->ExactContentHash,ESearchCase::CaseSensitive) ||
+            (!bSingleUpdate && (!Revision || (Pin.ExactVersion>0 && Revision->Key!=Pin.ExactVersion) ||
+                (!Pin.ExactContentHash.IsEmpty() && !Pin.ExactContentHash.Equals(Revision->Value,ESearchCase::CaseSensitive)))))
+        { Error=TEXT("The collection does not contain its exact signed dependency revisions."); return false; }
+    }
+    return true;
+}
+
 bool FOGLocallyInstalledPackageProvider::ReconcileAuthenticatedDelivery(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected,const FString& SourcePak,FString& Uri,FString& Error)
 {

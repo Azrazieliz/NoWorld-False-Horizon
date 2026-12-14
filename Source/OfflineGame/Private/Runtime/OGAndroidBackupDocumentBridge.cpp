@@ -1,4 +1,5 @@
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "HAL/FileManager.h"
 
 #if PLATFORM_ANDROID
@@ -199,6 +200,58 @@ FName FOGAndroidBackupDocumentBridge::GetImportOutcome(const FString& InternalDe
     return Outcome;
 #else
     return NAME_None;
+#endif
+}
+
+bool FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError)
+{
+    OutError.Reset();
+#if PLATFORM_ANDROID
+    const FName TransferState=GetTransferState(OutError);
+    if (TransferState==TEXT("pending_export") || TransferState==TEXT("pending_import") || StagingRoot.IsEmpty())
+    { OutError=TEXT("Finish the pending transfer before choosing a delivery folder."); return false; }
+    OutError.Reset();
+    const FString Root=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*StagingRoot);
+    if (Root.IsEmpty()) { OutError=TEXT("An internal staging directory is required."); return false; }
+    return CallPickerMethod("AndroidThunkJava_OGImportDeliveryFolder","(Ljava/lang/String;Ljava/lang/String;)V",
+        {Root,LexToString(FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters)},OutError);
+#else
+    OutError=TEXT("Delivery folder selection is available on Android."); return false;
+#endif
+}
+
+void FOGAndroidBackupDocumentBridge::CancelDeliveryFolder()
+{
+#if PLATFORM_ANDROID
+    FString Error;
+    CallPickerMethod("AndroidThunkJava_OGCancelDeliveryFolder","()V",{},Error);
+#endif
+}
+
+bool FOGAndroidBackupDocumentBridge::DeliveryFolderStatus(FString& StageId,int32& Complete,int32& Total,FName& Problem)
+{
+    StageId.Reset(); Complete=0; Total=0; Problem=NAME_None;
+#if PLATFORM_ANDROID
+    JNIEnv* Env=FAndroidApplication::GetJavaEnv();
+    if (!Env || !FJavaWrapper::GameActivityThis) return false;
+    const jmethodID Method=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
+        "AndroidThunkJava_OGDeliveryFolderStatus","()Ljava/lang/String;",false);
+    if (!Method) return false;
+    jstring Result=static_cast<jstring>(FJavaWrapper::CallObjectMethod(Env,FJavaWrapper::GameActivityThis,Method));
+    if (!Result) return false;
+    const char* Utf=Env->GetStringUTFChars(Result,nullptr);
+    const FString Status=UTF8_TO_TCHAR(Utf?Utf:"");
+    if (Utf) Env->ReleaseStringUTFChars(Result,Utf);
+    Env->DeleteLocalRef(Result);
+    TArray<FString> Fields;
+    Status.ParseIntoArray(Fields,TEXT("|"),false);
+    if (Fields.Num()!=4 || !LexTryParseString(Complete,*Fields[1]) || !LexTryParseString(Total,*Fields[2]) ||
+        Complete<0 || Complete>Total) return false;
+    if (Fields[0]!=TEXT("-")) StageId=Fields[0];
+    if (Fields[3]!=TEXT("-")) Problem=FName(*Fields[3]);
+    return true;
+#else
+    return false;
 #endif
 }
 

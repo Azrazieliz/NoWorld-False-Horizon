@@ -26,6 +26,11 @@ public:
     static bool HasCompletedImport(const FString& InternalDestinationPath);
     /** Last picker outcome for this exact private path, never a provider URI. */
     static FName GetImportOutcome(const FString& InternalDestinationPath);
+    /** Read-only, foreground-selected production folder. Staging conveys no
+     * installation authority and never counts as a world restore pick. */
+    static bool LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError);
+    static void CancelDeliveryFolder();
+    static bool DeliveryFolderStatus(FString& StageId,int32& Complete,int32& Total,FName& Problem);
 
     /** Choose a writable Android SAF tree for rotating external snapshots. */
     static bool ChooseAutomaticBackupFolder(FString& OutError);
