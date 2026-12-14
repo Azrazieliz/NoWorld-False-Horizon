@@ -97,8 +97,9 @@ bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAda
     if (!D || !Motion || !Owner || !D->CompatibleRigProfiles.Contains(Motion->RigProfile) ||
         Motion->GetNativeParts().IsEmpty() || CandidateClips.Num()!=D->Layers.Num())
     { Error=TEXT("The replacement requires its actual compatible pose rig and original layer clips."); return false; }
-    CandidateParts.Reset(); TArray<bool> UsedLayers,UsedChains;
+    CandidateParts.Reset(); TArray<bool> UsedLayers,UsedChains,UsedBalance;
     UsedLayers.Init(false,D->Layers.Num()); UsedChains.Init(false,D->Chains.Num());
+    UsedBalance.Init(false,D->BalanceGroups.Num());
     for (const auto& PartRef:Motion->GetNativeParts())
     {
         auto* Part=PartRef.Get();
@@ -151,10 +152,11 @@ bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAda
             }
             UsedChains[I]=true;
         }
+        if (!BindBalance(*D,*Motion,Bound,UsedBalance,Error)) return false;
         CandidateParts.Add(MoveTemp(Bound));
     }
-    if (UsedLayers.Contains(false) || UsedChains.Contains(false))
-    { Error=TEXT("An authored pose layer or physical chain has no actual selected body part."); return false; }
+    if (UsedLayers.Contains(false) || UsedChains.Contains(false) || UsedBalance.Contains(false))
+    { Error=TEXT("An authored pose layer, physical chain or balance group has no actual selected body part."); return false; }
     return true;
 }
 bool UOGSharedPoseAdaptationReceiver::StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,
@@ -472,12 +474,25 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
             {
                 Captured.Target=Target; Captured.Normal=Normal;
                 Captured.Source.Weight*=static_cast<float>(Influence);
+                if (Plant && Plant->Support.IsValid() && Normal.IsSet() && !Bound->Balance.IsEmpty())
+                {
+                    FTransform Support;
+                    if (SupportFrame(Plant->Support.Get(),Plant->Bone,Plant->Item,Support))
+                    {
+                        const FVector Patch=Support.TransformPosition(Plant->SupportPoint);
+                        const FVector Up=Frame.PartToWorld.TransformVector(Normal.GetValue()).GetSafeNormal();
+                        const FVector Measured=Frame.PartToWorld.TransformPosition(Target)-Up*Chain.ContactOffsetCentimeters;
+                        if (Patch.IsFinite() && Up.IsNormalized() && FVector::Dist(Patch,Measured)<=Chain.ToleranceCentimeters)
+                            Captured.ObservedPatch=Patch;
+                    }
+                }
             }
             Frame.Chains.Add(MoveTemp(Captured));
         }
     }
     Bound->Plants=MoveTemp(Plants);
     Bound->CollisionSecondary=MoveTemp(CollisionNext);
+    if (!Bound->Balance.IsEmpty()) CaptureBalance(*Motion,*Bound,Candidate,Frame);
     if (Frame.Layers.IsEmpty() && Frame.Chains.IsEmpty()) return true;
     Out=MoveTemp(Frame); return true;
 }
@@ -531,7 +546,8 @@ bool UOGSharedPoseAdaptationReceiver::CanShareNativePose(const UOGSharedMotionCo
     {
         const auto* Left=Receiver->Parts.FindByPredicate([&](const auto& P){return P.Component.Get()==&A;});
         const auto* Right=Receiver->Parts.FindByPredicate([&](const auto& P){return P.Component.Get()==&B;});
-        if (!Left || !Right || Left->Masks!=Right->Masks || Left->Chains!=Right->Chains || Left->LimitBones!=Right->LimitBones) return false;
+        if (!Left || !Right || !Left->Balance.IsEmpty() || !Right->Balance.IsEmpty() ||
+            Left->Masks!=Right->Masks || Left->Chains!=Right->Chains || Left->LimitBones!=Right->LimitBones) return false;
         for (const auto& Chain:Left->Chains)
             if (!Chain.IsEmpty() && !A.GetComponentTransform().Equals(B.GetComponentTransform())) return false;
     }

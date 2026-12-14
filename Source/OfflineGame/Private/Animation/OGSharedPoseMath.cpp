@@ -287,56 +287,76 @@ bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTrans
         if (!Frame.IsAvailable()) return true;
         if (!Blend(Frame.Reference,Layer.Pose,Layer.Mask,Layer.Blend,Layer.Weight,Candidate,Error)) return false;
     }
-    for (const auto& Chain:Frame.Chains)
+    TArray<FTransform> BeforeBalance;
+    if (Frame.Balance.IsSet())
     {
-        if (!Frame.IsAvailable()) return true;
-        const bool Secondary=Chain.Source.Target==EOGSharedPoseTarget::SecondaryMotion;
-        if (!Secondary && !Chain.bHasPhysicalTarget)
-        {
-            if (Chain.Source.Weight<=0) continue;
-            if (Chain.LimitBones.Num()!=Chain.Source.JointLimits.Num())
-            { Error=TEXT("The anatomical projection lost its exact source joint correspondence."); return false; }
-            for (int32 I=0;I<Chain.LimitBones.Num();++I)
-            {
-                const int32 Bone=Chain.LimitBones[I];
-                if (!Candidate.IsValidIndex(Bone)) { Error=TEXT("An authored joint is absent from the actual pose."); return false; }
-                FQuat Rotation=Candidate[Bone].GetRotation();
-                if (!ConstrainRotation(Frame.Reference[Bone].GetRotation(),Chain.Source.JointLimits[I],Rotation,Error)) return false;
-                Candidate[Bone].SetRotation(Rotation);
-            }
-            continue;
-        }
-        TArray<FTransform> Components;
-        if (Chain.Bones.IsEmpty() || !ComponentPose(Frame.Parents,Candidate,Components,Error) ||
-            !Components.IsValidIndex(Chain.Bones.Last()) || !Frame.PartToWorld.IsValid() || Frame.PartToWorld.GetScale3D().GetMin()<=SMALL_NUMBER)
-        { if (Error.IsEmpty()) Error=TEXT("The captured physical target no longer has its actual effector frame."); return false; }
-        if (Chain.Source.bAimOnly)
-        {
-            const int32 Joint=Chain.Bones.Last();
-            if (Chain.Bones.Num()!=1 || Chain.LimitBones.Num()!=1 || Chain.LimitBones[0]!=Joint ||
-                Chain.Source.JointLimits.Num()!=1 || !Chain.Source.LocalAimAxis.IsNormalized() || Chain.Target.ContainsNaN())
-            { Error=TEXT("The gaze joint no longer matches its constrained native source."); return false; }
-            const FVector Direction=(Chain.Target-Components[Joint].GetTranslation()).GetSafeNormal();
-            if (Direction.IsNearlyZero()) continue;
-            const FQuat ComponentRotation=Components[Joint].GetRotation();
-            const FVector Axis=ComponentRotation.RotateVector(Chain.Source.LocalAimAxis);
-            const FQuat Aim=FQuat::FindBetweenNormals(Axis,Direction)*ComponentRotation;
-            const int32 Parent=Frame.Parents[Joint];
-            const FQuat Local=Parent==INDEX_NONE?Aim:Components[Parent].GetRotation().Inverse()*Aim;
-            FQuat Result=FQuat::Slerp(Candidate[Joint].GetRotation(),Local.GetNormalized(),Chain.Source.Weight).GetNormalized();
-            if (!ConstrainRotation(Frame.Reference[Joint].GetRotation(),Chain.Source.JointLimits[0],Result,Error)) return false;
-            Candidate[Joint].SetRotation(Result);
-            continue;
-        }
-        const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
-        FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
-        if (Secondary && !Chain.bCapturedSecondaryTarget &&
-            (!State || !AdvanceSecondaryTip(Frame,Chain.Source,Effector,*State,Next,Target,Error))) return false;
-        const FVector Adjustment=(Target-Effector).GetClampedToMaxSize(Chain.Source.MaximumAdjustmentCentimeters);
-        const FVector Bounded=Frame.PartToWorld.InverseTransformPosition(Effector+Adjustment);
-        auto LocalSource=Chain.Source; LocalSource.MaximumAdjustmentCentimeters=0;
-        if (!SolveChain(Frame.Parents,Chain.Bones,Bounded,Chain.Normal,LocalSource,Candidate,Error,&Frame.Reference,&Chain.LimitBones)) return false;
+        BeforeBalance=Candidate;
+        if (!ApplyBalance(Frame,Candidate)) BeforeBalance.Reset();
     }
+    const auto Solve=[&]() -> bool
+    {
+        for (const auto& Chain:Frame.Chains)
+        {
+            if (!Frame.IsAvailable()) return true;
+            const bool Secondary=Chain.Source.Target==EOGSharedPoseTarget::SecondaryMotion;
+            if (!Secondary && !Chain.bHasPhysicalTarget)
+            {
+                if (Chain.Source.Weight<=0) continue;
+                if (Chain.LimitBones.Num()!=Chain.Source.JointLimits.Num())
+                { Error=TEXT("The anatomical projection lost its exact source joint correspondence."); return false; }
+                for (int32 I=0;I<Chain.LimitBones.Num();++I)
+                {
+                    const int32 Bone=Chain.LimitBones[I];
+                    if (!Candidate.IsValidIndex(Bone)) { Error=TEXT("An authored joint is absent from the actual pose."); return false; }
+                    FQuat Rotation=Candidate[Bone].GetRotation();
+                    if (!ConstrainRotation(Frame.Reference[Bone].GetRotation(),Chain.Source.JointLimits[I],Rotation,Error)) return false;
+                    Candidate[Bone].SetRotation(Rotation);
+                }
+                continue;
+            }
+            TArray<FTransform> Components;
+            if (Chain.Bones.IsEmpty() || !ComponentPose(Frame.Parents,Candidate,Components,Error) ||
+                !Components.IsValidIndex(Chain.Bones.Last()) || !Frame.PartToWorld.IsValid() || Frame.PartToWorld.GetScale3D().GetMin()<=SMALL_NUMBER)
+            { if (Error.IsEmpty()) Error=TEXT("The captured physical target no longer has its actual effector frame."); return false; }
+            if (Chain.Source.bAimOnly)
+            {
+                const int32 Joint=Chain.Bones.Last();
+                if (Chain.Bones.Num()!=1 || Chain.LimitBones.Num()!=1 || Chain.LimitBones[0]!=Joint ||
+                    Chain.Source.JointLimits.Num()!=1 || !Chain.Source.LocalAimAxis.IsNormalized() || Chain.Target.ContainsNaN())
+                { Error=TEXT("The gaze joint no longer matches its constrained native source."); return false; }
+                const FVector Direction=(Chain.Target-Components[Joint].GetTranslation()).GetSafeNormal();
+                if (Direction.IsNearlyZero()) continue;
+                const FQuat ComponentRotation=Components[Joint].GetRotation();
+                const FVector Axis=ComponentRotation.RotateVector(Chain.Source.LocalAimAxis);
+                const FQuat Aim=FQuat::FindBetweenNormals(Axis,Direction)*ComponentRotation;
+                const int32 Parent=Frame.Parents[Joint];
+                const FQuat Local=Parent==INDEX_NONE?Aim:Components[Parent].GetRotation().Inverse()*Aim;
+                FQuat Result=FQuat::Slerp(Candidate[Joint].GetRotation(),Local.GetNormalized(),Chain.Source.Weight).GetNormalized();
+                if (!ConstrainRotation(Frame.Reference[Joint].GetRotation(),Chain.Source.JointLimits[0],Result,Error)) return false;
+                Candidate[Joint].SetRotation(Result);
+                continue;
+            }
+            const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
+            FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
+            if (Secondary && !Chain.bCapturedSecondaryTarget &&
+                (!State || !AdvanceSecondaryTip(Frame,Chain.Source,Effector,*State,Next,Target,Error))) return false;
+            const FVector Adjustment=(Target-Effector).GetClampedToMaxSize(Chain.Source.MaximumAdjustmentCentimeters);
+            const FVector Bounded=Frame.PartToWorld.InverseTransformPosition(Effector+Adjustment);
+            auto LocalSource=Chain.Source; LocalSource.MaximumAdjustmentCentimeters=0;
+            if (!SolveChain(Frame.Parents,Chain.Bones,Bounded,Chain.Normal,LocalSource,Candidate,Error,&Frame.Reference,&Chain.LimitBones)) return false;
+        }
+        return true;
+    };
+    const bool Solved=Solve();
+    if (!BeforeBalance.IsEmpty() && Frame.IsAvailable() && (!Solved || !RetainsBalance(Frame,Candidate)))
+    {
+        // A shared shift cannot sacrifice an actual planted support. Resolve
+        // the unchanged source once without that optional correction. No
+        // intermediate secondary state or gameplay contact is published.
+        Candidate=MoveTemp(BeforeBalance); Next.Tips.Reset(); Error.Reset();
+        if (!Solve()) return false;
+    }
+    else if (!Solved) return false;
     if (Frame.IsAvailable())
     {
         InOut=MoveTemp(Candidate);

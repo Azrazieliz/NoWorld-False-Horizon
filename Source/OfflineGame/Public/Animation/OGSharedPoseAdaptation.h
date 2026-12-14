@@ -11,6 +11,7 @@ class UOGCharacterAppearanceComponent;
 class USceneComponent;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
+class UPhysicsAsset;
 class UOGGameCoreSubsystem;
 
 UENUM(BlueprintType)
@@ -125,6 +126,43 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseJointLimit> JointLimits;
 };
 
+/** A loaded PhysicsAsset body supplies its real mass and local centre.
+ * The authored sphere is an additional conservative movement-clearance
+ * requirement, not a substitute body, collider or ground observation. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedBalanceBody
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Bone;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float ClearanceRadiusCentimeters=0;
+};
+
+/** Multiple independently planted supports may share one non-root visual
+ * translation. No assumed pelvis, limb count, height, weight or ground plane. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedBalanceGroup
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Driver;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> PrimaryActions;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredCapabilities;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SupportChains;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedBalanceBody> MassBodies;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSupports=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumSupportUpDot=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumPlanarCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumVerticalCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumCentimetersPerSecond=0;
+    /** Inflates clearance sweeps by exactly the permitted change between the
+     * observed and evaluated source pose. Larger drift drops this correction. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumProbeDriftCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TEnumAsByte<ECollisionChannel> ClearanceChannel=ECC_Visibility;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTraceComplex=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumLOD=INDEX_NONE;
+};
+
 /** Value-only frame crossing the native animation worker boundary. Sources,
  * real collision queries and anchors are resolved on the game thread. */
 struct OFFLINEGAME_API FOGSharedPoseFrame
@@ -145,7 +183,24 @@ struct OFFLINEGAME_API FOGSharedPoseFrame
         bool bHasPhysicalTarget=false;
         /** Game-thread integrated and swept secondary target; never integrate twice. */
         bool bCapturedSecondaryTarget=false;
+        /** Present only after a real hit and a verified moving support frame. */
+        TOptional<FVector> ObservedPatch;
     };
+    struct FMassPoint
+    {
+        int32 Bone=INDEX_NONE;
+        FVector LocalCenter=FVector::ZeroVector,ProbedWorld=FVector::ZeroVector;
+        double Mass=0;
+    };
+    struct FBalance
+    {
+        int32 Driver=INDEX_NONE;
+        FVector Shift=FVector::ZeroVector;
+        double MaximumDrift=0;
+        TArray<int32> Supports;
+        TArray<FMassPoint> Masses;
+    };
+    TOptional<FBalance> Balance;
     TArray<int32> Parents;
     TArray<FTransform> Reference;
     FTransform PartToWorld=FTransform::Identity;
@@ -185,6 +240,7 @@ public:
     /** Explicit array order is the authored compositing order. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseLayer> Layers;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseChain> Chains;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedBalanceGroup> BalanceGroups;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
@@ -203,6 +259,8 @@ public:
         const FVector& Effector,const FOGSharedSecondaryState& Previous,FOGSharedSecondaryState& Next,FVector& Target,FString& Error);
     static bool ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error,
         FOGSharedSecondaryState* State=nullptr);
+    static bool ApplyBalance(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut);
+    static bool RetainsBalance(const FOGSharedPoseFrame& Frame,const TArray<FTransform>& Result);
 };
 
 UCLASS(ClassGroup=(OfflineGame))
@@ -247,6 +305,17 @@ private:
     };
     struct FPart
     {
+        struct FBalanceBinding
+        {
+            int32 Group=INDEX_NONE,Driver=INDEX_NONE;
+            TWeakObjectPtr<UPhysicsAsset> Asset;
+            TArray<int32> MassBones;
+            TArray<FName> NativeBodies;
+            FVector PreviousShift=FVector::ZeroVector;
+            uint64 Generation=0;
+            double SampleSeconds=-1;
+        };
+        TArray<FBalanceBinding> Balance;
         TWeakObjectPtr<USkeletalMeshComponent> Component;
         FOGReferenceRigAdapter Rig;
         TArray<TArray<FOGReferenceBoneConnection>> Mappings;
@@ -281,6 +350,10 @@ private:
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> FrameCancellation;
     bool Apply(USkeletalMeshComponent& Part,TArray<FTransform>& InOut,FString& Error);
     bool Capture(USkeletalMeshComponent& Part,const TArray<FTransform>& ProbePose,FOGSharedPoseFrame& Out,FString& Error);
+    static bool BindBalance(const UOGSharedPoseAdaptationDefinition& Definition,
+        const UOGSharedMotionControllerComponent& Motion,FPart& Part,TArray<bool>& Used,FString& Error);
+    void CaptureBalance(UOGSharedMotionControllerComponent& Motion,FPart& Part,
+        const TArray<FTransform>& Probe,FOGSharedPoseFrame& Frame) const;
     bool ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,const TArray<int32>& Bones,
         const TArray<FTransform>& Pose,FPlant* Plant,bool& Found,FVector& Target,TOptional<FVector>& Normal,FString& Error) const;
 };

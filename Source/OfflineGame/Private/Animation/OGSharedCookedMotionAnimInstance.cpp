@@ -39,6 +39,13 @@ public:
                 Error=TEXT("The current native LOD omits an authored physical chain; the original sequence pose is retained.");
                 return true;
             }
+        if (Frame.Balance.IsSet())
+        {
+            const auto& Body=Frame.Balance.GetValue();
+            if (!Present.IsValidIndex(Body.Driver) || !Present[Body.Driver] ||
+                Body.Masses.ContainsByPredicate([&](const auto& M){return !Present.IsValidIndex(M.Bone) || !Present[M.Bone];}))
+                Frame.Balance.Reset();
+        }
         const bool Adapted=Frame.IsAvailable();
         if (Adapted && (!FOGSharedPoseMath::ApplyFrame(Frame,Pose,Error,&Secondary) || !Frame.IsAvailable())) return true;
         if (!Adapted) Secondary={};

@@ -52,12 +52,8 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& Out,b
     if (Kind!=Wanted) { Error=TEXT("A canonical identity index conflicts with an existing entity."); return false; }
     return Decode(Text,Out,Error);
 }
-bool Fingerprint(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGCanonicalIdentityLinkDefinition& Definition,
-    FString& Out,FObject& Provenance,FString& Error,TUniquePtr<FOGDefinitionConsumerLease>* Lease=nullptr)
+bool DefinitionDigest(const FObject& Data,const FObject& Provenance,FString& Out,FString& Error)
 {
-    FString Text; FObject Data;
-    if (!Definition.ValidateDefinition(Error) || !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,Definition,Host,Provenance,Error,Lease) ||
-        !FJsonObjectConverter::UStructToJsonObjectString(Definition.GetClass(),&Definition,Text,0,0) || !Decode(Text,Data,Error)) return false;
     Data->SetObjectField(TEXT("published_provenance"),Provenance);
     auto Crypto=IPlatformCrypto::Get().CreateContext();
     if (!Crypto) { Error=TEXT("Canonical identity source hashing is unavailable."); return false; }
@@ -68,23 +64,16 @@ bool Fingerprint(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGCanonicalI
     { Error=TEXT("Canonical identity source hashing failed."); return false; }
     Out=BytesToHex(Digest,32).ToLower(); return true;
 }
-bool Resolution(const FObject& State,FOGCanonicalIdentityResolution& Out,FString& Error)
+bool Fingerprint(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGCanonicalIdentityLinkDefinition& Definition,
+    FString& Out,FObject& Provenance,FString& Error,TUniquePtr<FOGDefinitionConsumerLease>* Lease=nullptr)
 {
-    Out={}; FString Local,Receipt; FGuid Guid;
-    if (!State->TryGetStringField(TEXT("authority_namespace"),Out.AuthorityNamespace) ||
-        !State->TryGetStringField(TEXT("authority_revision"),Out.AuthorityRevision) ||
-        !State->TryGetStringField(TEXT("canonical_id"),Out.CanonicalCharacterId) ||
-        !State->TryGetStringField(TEXT("noworld_identity_id"),Local) ||
-        !State->TryGetStringField(TEXT("mapping_receipt_id"),Receipt) || !FGuid::Parse(Receipt,Guid))
-    { Error=TEXT("A retained canonical identity mapping is incomplete."); return false; }
-    Out.NoWorldIdentity=FOGContentId(Local); Out.MappingReceiptId=FOGEntityId(Guid);
-    const FObject* Entry=nullptr;
-    if (!State->TryGetObjectField(TEXT("canonical_entry"),Entry)) return false;
-    (*Entry)->TryGetStringField(TEXT("lifecycle"),Out.Lifecycle);
-    const FObject* Character=nullptr;
-    if ((*Entry)->TryGetObjectField(TEXT("character"),Character)) Out.AsterionAssociationJson=Encode(*Character);
-    return true;
+    FString Text; FObject Data;
+    if (!Definition.ValidateDefinition(Error) || !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,Definition,Host,Provenance,Error,Lease) ||
+        !FJsonObjectConverter::UStructToJsonObjectString(Definition.GetClass(),&Definition,Text,0,0) || !Decode(Text,Data,Error)) return false;
+    return DefinitionDigest(Data,Provenance,Out,Error);
 }
+#include "OGCanonicalIdentityProof.inl"
+
 }
 
 bool UOGCanonicalIdentityLinkDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -195,41 +184,44 @@ bool FOGCanonicalIdentityLinkService::Admit(const FOGPreparedCanonicalIdentityLi
     { if (Error.IsEmpty()) Error=TEXT("The canonical identity mapping source changed before admission."); return false; }
     FObject Reply,Capabilities;
     if (!Decode(Proof.ReplyJson,Reply,Error) || !Decode(Proof.CapabilitiesJson,Capabilities,Error)) return false;
-    FString Namespace,Revision,Authority,Profile; bool Complete=false,OwnerWrite=true;
-    const TArray<TSharedPtr<FJsonValue>>* Entries=nullptr;
-    if (!Reply->TryGetStringField(TEXT("namespace"),Namespace) || Namespace!=D.AuthoritySource.Namespace ||
-        !Reply->TryGetStringField(TEXT("revision"),Revision) || Revision!=D.AuthoritySource.Revision ||
-        !Reply->TryGetStringField(TEXT("canonicalAuthority"),Authority) || Authority!=TEXT("pinned-signed-K07") ||
-        !Reply->TryGetBoolField(TEXT("complete"),Complete) || !Complete || !Reply->TryGetBoolField(TEXT("ownerWrite"),OwnerWrite) || OwnerWrite ||
-        !Capabilities->TryGetStringField(TEXT("profile"),Profile) || Profile!=TEXT("K07") ||
-        !Reply->TryGetArrayField(TEXT("entries"),Entries) || Entries->Num()!=1 || (*Entries)[0]->Type!=EJson::Object)
-    { Error=TEXT("The external authority did not prove exactly one existing canonical Character identity."); return false; }
-    const auto Entry=(*Entries)[0]->AsObject(); FString CanonicalNamespace,CanonicalId,Identity,Kind,Digest,Lifecycle;
-    if (!Entry->TryGetStringField(TEXT("canonicalNamespace"),CanonicalNamespace) || CanonicalNamespace!=TEXT("CH") ||
-        !Entry->TryGetStringField(TEXT("canonicalId"),CanonicalId) || CanonicalId!=D.CanonicalCharacterId ||
-        !Entry->TryGetStringField(TEXT("identity"),Identity) || Identity!=CanonicalId ||
-        !Entry->TryGetStringField(TEXT("kind"),Kind) || Kind!=TEXT("character") ||
-        !Entry->TryGetStringField(TEXT("entryDigest"),Digest) || !Hex(Digest) ||
-        !Entry->TryGetStringField(TEXT("lifecycle"),Lifecycle) || (Lifecycle!=TEXT("active") && Lifecycle!=TEXT("retired")) ||
-        !Entry->HasTypedField<EJson::Array>(TEXT("aliases")))
-    { Error=TEXT("The signed K07 result does not preserve the requested CH identity and exact record digest."); return false; }
+    const auto& Namespace=D.AuthoritySource.Namespace;
+    const auto& Revision=D.AuthoritySource.Revision;
+    const auto& CanonicalId=D.CanonicalCharacterId;
+    FObject Entry;
+    if (!CharacterProof::Same(P.Invocation.Source.Namespace,Namespace) ||
+        !CharacterProof::Same(P.Invocation.Source.Revision,Revision) ||
+        !CharacterProof::Same(P.Invocation.Source.Sha256,D.AuthoritySource.Sha256) ||
+        !CharacterProof::Query(Reply,Capabilities,Namespace,Revision,D.AuthoritySource.Sha256,CanonicalId,Entry,Error))
+        return CharacterProof::Fail(Error,TEXT("The proof does not match the live immutable Character authority."));
     const auto Mapping=ExternalId(Namespace,CanonicalId); FObject State; bool Found=false;
     if (!Read(Store,Mapping,TEXT("canonical_identity_link"),State,Found,Error)) return false;
     FString PreviousRevision,PreviousLocal,PreviousDefinition,PreviousFingerprint,PreviousReceipt;
     State->TryGetStringField(TEXT("authority_revision"),PreviousRevision); State->TryGetStringField(TEXT("noworld_identity_id"),PreviousLocal);
     State->TryGetStringField(TEXT("definition_id"),PreviousDefinition); State->TryGetStringField(TEXT("definition_fingerprint"),PreviousFingerprint);
     State->TryGetStringField(TEXT("mapping_receipt_id"),PreviousReceipt);
-    if (Found && PreviousFingerprint==P.DefinitionFingerprint) return true;
+    if (Found)
+    {
+        FOGCanonicalIdentityResolution Prior; bool Matched=false;
+        if (!ResolveExternal(Namespace,CanonicalId,Matched,Prior,Error) || !Matched ||
+            Prior.MappingReceiptId!=CharacterProof::Id(State,TEXT("mapping_receipt_id")))
+            return CharacterProof::Fail(Error,TEXT("The current Character index changed or no longer resolves its admitted source."));
+        if (Prior.AdmittedTick>Tick)
+            return CharacterProof::Fail(Error,TEXT("An identity mapping cannot be updated before its retained predecessor."));
+        if (Prior.AuthorityRevision==Revision &&
+            (Prior.EntryDigest!=CharacterProof::Field(Entry,TEXT("entryDigest")) ||
+             !CharacterProof::Same(Prior.CanonicalObject,CharacterProof::Field(Entry,TEXT("object")))))
+            return CharacterProof::Fail(Error,TEXT("Two different Character records claim the same exact CH revision."));
+        if (PreviousFingerprint==P.DefinitionFingerprint)
+            return Prior.NoWorldIdentity==D.NoWorldIdentity && Prior.LinkDefinitionId==D.DefinitionId;
+    }
     if (Found && PreviousDefinition!=D.DefinitionId.ToString())
     { Error=TEXT("Two independently installed mapping definitions claim the same external character identity."); return false; }
     if (Found && PreviousRevision!=Revision && D.PreviousAuthorityRevision!=PreviousRevision)
     { Error=TEXT("A canonical authority update must explicitly preserve its actual retained predecessor revision."); return false; }
     if (Found && PreviousRevision!=Revision)
     {
-        FObject History; const TArray<TSharedPtr<FJsonValue>>* Revisions=nullptr;
-        if (P.Invocation.RequiredAncestorRevision!=PreviousRevision || !Decode(Proof.SourceHistoryJson,History,Error) ||
-            !History->TryGetArrayField(TEXT("revisions"),Revisions) || !Revisions->ContainsByPredicate([&](const auto& Value)
-                { FString Revision; return Value && Value->Type==EJson::Object && Value->AsObject()->TryGetStringField(TEXT("revision"),Revision) && Revision==PreviousRevision; }))
+        if (P.Invocation.RequiredAncestorRevision!=PreviousRevision ||
+            !CharacterProof::HasHistory(Proof.SourceHistoryJson,Revision,PreviousRevision,Error))
         { Error=TEXT("The replacement authority did not prove the actual retained revision in its signed source history."); return false; }
     }
     if (Found && PreviousLocal!=D.NoWorldIdentity.ToString() && D.PreviousNoWorldIdentity.ToString()!=PreviousLocal)
@@ -239,8 +231,19 @@ bool FOGCanonicalIdentityLinkService::Admit(const FOGPreparedCanonicalIdentityLi
     FObject Local; bool LocalFound=false;
     if (!Read(Store,LocalId(D.NoWorldIdentity),TEXT("canonical_identity_local"),Local,LocalFound,Error)) return false;
     FString Bound;
-    if (LocalFound && (!Local->TryGetStringField(TEXT("mapping_id"),Bound) || Bound!=Mapping.ToString()))
+    if (LocalFound && (!Found || !Local->TryGetStringField(TEXT("mapping_id"),Bound) || Bound!=Mapping.ToString() ||
+        CharacterProof::Field(Local,TEXT("identity_id"))!=D.NoWorldIdentity.ToString() ||
+        !CharacterProof::Same(CharacterProof::Field(Local,TEXT("authority_namespace")),Namespace) ||
+        !CharacterProof::Same(CharacterProof::Field(Local,TEXT("canonical_id")),CanonicalId)))
     { Error=TEXT("This NoWorld Character Identity already belongs to a different canonical source; automatic merging is prohibited."); return false; }
+    if (LocalFound && PreviousLocal!=D.NoWorldIdentity.ToString())
+    {
+        FOGCanonicalIdentityResolution Historical; bool AliasFound=false;
+        if (!ResolveLocal(D.NoWorldIdentity,AliasFound,Historical,Error) || !AliasFound || !Historical.bHistoricalLocalAlias)
+            return CharacterProof::Fail(Error,TEXT("A restored Character alias must have its original retained ancestry."));
+    }
+    if (Found && PreviousLocal==D.NoWorldIdentity.ToString() && !LocalFound)
+        return CharacterProof::Fail(Error,TEXT("The retained Character mapping lost its local index."));
     const auto ReceiptId=Stable(Mapping.ToString()+TEXT(":source:")+P.DefinitionFingerprint);
     State->SetStringField(TEXT("schema"),TEXT("noworld.canonical-identity-link.v1"));
     State->SetStringField(TEXT("authority_namespace"),Namespace); State->SetStringField(TEXT("authority_revision"),Revision);
@@ -250,6 +253,7 @@ bool FOGCanonicalIdentityLinkService::Admit(const FOGPreparedCanonicalIdentityLi
     State->SetObjectField(TEXT("canonical_entry"),Entry); State->SetStringField(TEXT("native_query_json"),Proof.ReplyJson);
     State->SetStringField(TEXT("native_capabilities_json"),Proof.CapabilitiesJson);
     State->SetStringField(TEXT("authority_source_sha256"),D.AuthoritySource.Sha256);
+    State->RemoveField(TEXT("native_source_history_json"));
     if (!Proof.SourceHistoryJson.IsEmpty()) State->SetStringField(TEXT("native_source_history_json"),Proof.SourceHistoryJson);
     FString MappingDefinition;
     if (!FJsonObjectConverter::UStructToJsonObjectString(D.GetClass(),&D,MappingDefinition,0,0)) return false;
@@ -259,6 +263,7 @@ bool FOGCanonicalIdentityLinkService::Admit(const FOGPreparedCanonicalIdentityLi
     if (!Found) State->SetStringField(TEXT("first_admitted_tick"),LexToString(Tick));
     Local->SetStringField(TEXT("schema"),TEXT("noworld.canonical-identity-local.v1"));
     Local->SetStringField(TEXT("identity_id"),D.NoWorldIdentity.ToString()); Local->SetStringField(TEXT("mapping_id"),Mapping.ToString());
+    Local->SetStringField(TEXT("mapping_receipt_id"),ReceiptId.ToString());
     Local->SetStringField(TEXT("authority_namespace"),Namespace); Local->SetStringField(TEXT("canonical_id"),CanonicalId);
     FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("content.canonical_identity_linked"); Event.PrimaryEntity=Mapping;
     Event.WorldTick=Tick; Event.PayloadJson=Encode(State); Event.bChronicleEligible=false;
@@ -271,55 +276,187 @@ bool FOGCanonicalIdentityLinkService::Admit(const FOGPreparedCanonicalIdentityLi
 bool FOGCanonicalIdentityLinkService::ResolveExternal(const FString& Namespace,const FString& CanonicalId,
     bool& Found,FOGCanonicalIdentityResolution& Out,FString& Error) const
 {
-    Out={}; FObject State;
-    if (!Read(Store,ExternalId(Namespace,CanonicalId),TEXT("canonical_identity_link"),State,Found,Error)) return false;
-    return !Found || Resolution(State,Out,Error);
+    Found=false; Out={}; FObject State; bool Exists=false;
+    if (Namespace.IsEmpty() || CanonicalId.IsEmpty()) return true;
+    const auto Mapping=ExternalId(Namespace,CanonicalId);
+    if (!Read(Store,Mapping,TEXT("canonical_identity_link"),State,Exists,Error)) return false;
+    if (!Exists) return true;
+    FOGCanonicalIdentityResolution Current;
+    if (!CharacterProof::Head(Store,State,Namespace,CanonicalId,Current,Error)) return false;
+    FObject Index;
+    if (!Read(Store,LocalId(Current.NoWorldIdentity),TEXT("canonical_identity_local"),Index,Exists,Error)) return false;
+    if (!Exists || CharacterProof::Field(Index,TEXT("schema"))!=TEXT("noworld.canonical-identity-local.v1") ||
+        CharacterProof::Field(Index,TEXT("identity_id"))!=Current.NoWorldIdentity.ToString() ||
+        CharacterProof::Id(Index,TEXT("mapping_id"))!=Mapping ||
+        !CharacterProof::Same(CharacterProof::Field(Index,TEXT("authority_namespace")),Namespace) ||
+        !CharacterProof::Same(CharacterProof::Field(Index,TEXT("canonical_id")),CanonicalId) ||
+        (Index->HasField(TEXT("mapping_receipt_id")) &&
+            CharacterProof::Id(Index,TEXT("mapping_receipt_id"))!=Current.MappingReceiptId))
+        return CharacterProof::Fail(Error,TEXT("The current CH identity no longer has its exact matching local index."));
+    Found=true; Out=MoveTemp(Current); return true;
 }
-bool FOGCanonicalIdentityLinkService::ResolveLocal(const FOGContentId& Identity,bool& Found,FOGCanonicalIdentityResolution& Out,FString& Error) const
+
+bool FOGCanonicalIdentityLinkService::ResolveAtReceipt(const FString& Namespace,const FString& CanonicalId,
+    const FString& Revision,const FOGEntityId& ReceiptId,bool& Found,FOGCanonicalIdentityResolution& Out,FString& Error) const
 {
-    Out={}; FObject Index;
-    if (!Read(Store,LocalId(Identity),TEXT("canonical_identity_local"),Index,Found,Error)) return false;
-    if (!Found) return true;
-    FString Namespace,CanonicalId;
-    if (!Index->TryGetStringField(TEXT("authority_namespace"),Namespace) || !Index->TryGetStringField(TEXT("canonical_id"),CanonicalId)) return false;
-    if (!ResolveExternal(Namespace,CanonicalId,Found,Out,Error)) return false;
-    if (!Found) { Error=TEXT("A historical local identity alias lost its actual external mapping."); return false; }
-    Out.RequestedNoWorldIdentity=Identity; Out.bHistoricalLocalAlias=Identity!=Out.NoWorldIdentity; return true;
-}
-bool FOGCanonicalIdentityLinkService::ResolveManifestation(const FOGEntityId& Id,bool& Found,FOGCanonicalIdentityResolution& Out,FString& Error) const
-{
-    FOGCharacterManifestationRecord Manifestation; Out={};
-    if (!Store.TryReadCharacterManifestation(Id,Found,Manifestation,Error)) return false;
-    if (!Found) return true;
-    return ResolveLocal(Manifestation.IdentityId,Found,Out,Error);
-}
-bool FOGCanonicalIdentityLinkService::FindExactAlias(const FString& Namespace,const FString& Text,const FString& Locale,const FString& Scope,
-    TArray<FOGCanonicalIdentityResolution>& Out,FString& Error) const
-{
-    Out.Reset(); TArray<FOGEntityId> Ids;
-    if (!Store.ListEntityIdsByKind(TEXT("canonical_identity_link"),Ids,Error)) return false;
-    Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-    for (const auto& Id:Ids)
+    Found=false; Out={};
+    if (Namespace.IsEmpty() || CanonicalId.IsEmpty() || !Hex(Revision) || !ReceiptId.IsValid()) return true;
+    FOGCanonicalIdentityResolution Current;
+    bool Exists=false;
+    if (!ResolveExternal(Namespace,CanonicalId,Exists,Current,Error)) return false;
+    if (!Exists) return true;
+    if (Current.MappingReceiptId==ReceiptId)
     {
-        FObject State; bool Found=false; FString Authority;
-        if (!Read(Store,Id,TEXT("canonical_identity_link"),State,Found,Error)) return false;
-        if (!Found || !State->TryGetStringField(TEXT("authority_namespace"),Authority) || Authority!=Namespace) continue;
-        const FObject* Entry=nullptr;
-        if (!State->TryGetObjectField(TEXT("canonical_entry"),Entry)) return false;
-        FString DefaultLocale=TEXT("und"),DefaultScope,Name;
-        (*Entry)->TryGetStringField(TEXT("locale"),DefaultLocale); (*Entry)->TryGetStringField(TEXT("scope"),DefaultScope);
-        bool Match=(*Entry)->TryGetStringField(TEXT("canonicalName"),Name) && Name==Text && DefaultLocale==Locale && DefaultScope==Scope;
-        const TArray<TSharedPtr<FJsonValue>>* Aliases=nullptr;
-        if ((*Entry)->TryGetArrayField(TEXT("aliases"),Aliases)) for (const auto& Alias:*Aliases)
+        if (Current.AuthorityRevision==Revision) { Found=true; Out=MoveTemp(Current); }
+        return true;
+    }
+    // A standalone receipt does not establish that it belongs to this
+    // succession. Walk exact predecessor links, never timestamps or names.
+    const auto Mapping=ExternalId(Namespace,CanonicalId);
+    FObject State;
+    if (!Read(Store,Mapping,TEXT("canonical_identity_link"),State,Exists,Error) || !Exists ||
+        CharacterProof::Id(State,TEXT("mapping_receipt_id"))!=Current.MappingReceiptId)
+        return CharacterProof::Fail(Error,TEXT("A canonical identity head changed while reopening its historical record."));
+    TSet<FOGEntityId> Seen;
+    while (Current.PreviousMappingReceiptId.IsValid())
+    {
+        if (Seen.Contains(Current.MappingReceiptId))
+            return CharacterProof::Fail(Error,TEXT("The canonical Character receipt history contains a cycle."));
+        Seen.Add(Current.MappingReceiptId);
+        FObject Before; FOGCanonicalIdentityResolution Prior;
+        if (!CharacterProof::Previous(Store,State,Current,Before,Prior,Error)) return false;
+        if (Prior.MappingReceiptId==ReceiptId)
         {
-            FString AliasText,AliasLocale=DefaultLocale,AliasScope=DefaultScope;
-            if (Alias->Type==EJson::String) AliasText=Alias->AsString();
-            else if (Alias->Type==EJson::Object)
-            { const auto A=Alias->AsObject(); A->TryGetStringField(TEXT("text"),AliasText); A->TryGetStringField(TEXT("locale"),AliasLocale); A->TryGetStringField(TEXT("scope"),AliasScope); }
-            if (AliasText==Text && AliasLocale==Locale && AliasScope==Scope) Match=true;
+            if (Prior.AuthorityRevision==Revision)
+            { Prior.bHistoricalAuthority=true; Out=MoveTemp(Prior); Found=true; }
+            return true;
         }
-        if (Match) { FOGCanonicalIdentityResolution Result; if (!Resolution(State,Result,Error)) return false; Out.Add(MoveTemp(Result)); }
+        State=MoveTemp(Before); Current=MoveTemp(Prior);
     }
     return true;
 }
 
+bool FOGCanonicalIdentityLinkService::ResolveLocal(const FOGContentId& Identity,bool& Found,
+    FOGCanonicalIdentityResolution& Out,FString& Error) const
+{
+    Found=false; Out={}; FObject Index; bool Exists=false;
+    if (!Identity.IsValid()) return true;
+    if (!Read(Store,LocalId(Identity),TEXT("canonical_identity_local"),Index,Exists,Error)) return false;
+    if (!Exists) return true;
+    const FString Namespace=CharacterProof::Field(Index,TEXT("authority_namespace"));
+    const FString CanonicalId=CharacterProof::Field(Index,TEXT("canonical_id"));
+    const auto Mapping=ExternalId(Namespace,CanonicalId);
+    if (CharacterProof::Field(Index,TEXT("schema"))!=TEXT("noworld.canonical-identity-local.v1") ||
+        CharacterProof::Field(Index,TEXT("identity_id"))!=Identity.ToString() ||
+        CharacterProof::Id(Index,TEXT("mapping_id"))!=Mapping)
+        return CharacterProof::Fail(Error,TEXT("This local identity index belongs to a different authority or identity."));
+    FOGCanonicalIdentityResolution Head;
+    if (!ResolveExternal(Namespace,CanonicalId,Exists,Head,Error)) return false;
+    if (!Exists) return CharacterProof::Fail(Error,TEXT("A historical identity alias lost its actual external mapping."));
+    if (Identity!=Head.NoWorldIdentity)
+    {
+        FObject State;
+        if (!Read(Store,Mapping,TEXT("canonical_identity_link"),State,Exists,Error) || !Exists ||
+            CharacterProof::Id(State,TEXT("mapping_receipt_id"))!=Head.MappingReceiptId)
+            return CharacterProof::Fail(Error,TEXT("The current identity mapping changed during historical alias resolution."));
+        auto Current=Head;
+        TSet<FOGEntityId> Seen;
+        while (Current.NoWorldIdentity!=Identity)
+        {
+            if (!Current.PreviousMappingReceiptId.IsValid() || Seen.Contains(Current.MappingReceiptId))
+                return CharacterProof::Fail(Error,TEXT("The requested local alias is not a retained predecessor of this CH identity."));
+            Seen.Add(Current.MappingReceiptId);
+            FObject Before; FOGCanonicalIdentityResolution Older;
+            if (!CharacterProof::Previous(Store,State,Current,Before,Older,Error)) return false;
+            State=MoveTemp(Before); Current=MoveTemp(Older);
+        }
+        if (Index->HasField(TEXT("mapping_receipt_id")) &&
+            CharacterProof::Id(Index,TEXT("mapping_receipt_id"))!=Current.MappingReceiptId)
+            return CharacterProof::Fail(Error,TEXT("The retained local alias points at a different historical mapping."));
+        Head.RequestedNoWorldIdentity=Identity; Head.bHistoricalLocalAlias=true;
+        Head.RequestedMappingReceiptId=Current.MappingReceiptId;
+        Head.RequestedEntryDigest=Current.EntryDigest; Head.RequestedAuthorityRevision=Current.AuthorityRevision;
+    }
+    Found=true; Out=MoveTemp(Head); return true;
+}
+
+bool FOGCanonicalIdentityLinkService::ResolveManifestation(const FOGEntityId& Id,bool& Found,
+    FOGCanonicalIdentityResolution& Out,FString& Error) const
+{
+    Found=false; Out={}; FOGCharacterManifestationRecord Copy; bool Exists=false;
+    if (!Store.TryReadCharacterManifestation(Id,Exists,Copy,Error)) return false;
+    if (!Exists) return true;
+    if (Copy.ManifestationId!=Id || !Copy.OwningRulerId.IsValid() || !Copy.IdentityId.IsValid() ||
+        !Copy.ActiveVersionId.IsValid() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionOrdinal<0)
+        return CharacterProof::Fail(Error,TEXT("A Manifestation cannot be identified without its own acquisition and Version."));
+    if (!ResolveLocal(Copy.IdentityId,Exists,Out,Error)) return false;
+    if (!Exists) return true;
+    Out.ManifestationId=Id; Out.ActiveVersionId=Copy.ActiveVersionId;
+    Out.OwningRulerId=Copy.OwningRulerId; Out.OriginPullEventId=Copy.OriginPullEventId;
+    Out.AcquisitionOrdinal=Copy.AcquisitionOrdinal; Out.AcquisitionWorldTick=Copy.AcquisitionWorldTick;
+    Found=true; return true;
+}
+
+bool FOGCanonicalIdentityLinkService::FindExactAlias(const FString& Namespace,const FString& Text,const FString& Locale,
+    const FString& Scope,TArray<FOGCanonicalIdentityResolution>& Out,FString& Error) const
+{
+    Out.Reset();
+    if (Namespace.IsEmpty() || Text.IsEmpty() || Locale.IsEmpty()) return true;
+    const bool InTransaction=Store.IsWriteTransactionActive();
+    const auto Stamp=[&](FOGCanonicalReadStamp& Result)
+    { return InTransaction?Store.TryGetActiveTransactionReadStamp(Result):Store.TryGetCanonicalReadStamp(Result); };
+    FOGCanonicalReadStamp Before,After;
+    if (!Stamp(Before)) return CharacterProof::Fail(Error,TEXT("The Character alias snapshot is not available."));
+    FOGEntityId Cursor; TArray<FOGCanonicalIdentityResolution> Results;
+    for (;;)
+    {
+        TArray<FOGEntityId> Page; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("canonical_identity_link"),Cursor,128,Page,Next,Error)) return false;
+        for (const auto& Key:Page)
+        {
+            FObject State; bool Found=false;
+            if (!Read(Store,Key,TEXT("canonical_identity_link"),State,Found,Error)) return false;
+            if (!Found || !CharacterProof::Same(CharacterProof::Field(State,TEXT("authority_namespace")),Namespace)) continue;
+            const auto CanonicalId=CharacterProof::Field(State,TEXT("canonical_id"));
+            const FObject* Entry=nullptr;
+            if (Key!=ExternalId(Namespace,CanonicalId) || !State->TryGetObjectField(TEXT("canonical_entry"),Entry) || !Entry)
+                return CharacterProof::Fail(Error,TEXT("A canonical Character alias is detached from its exact external identity."));
+            FString DefaultLocale=TEXT("und"),DefaultScope;
+            (*Entry)->TryGetStringField(TEXT("locale"),DefaultLocale); (*Entry)->TryGetStringField(TEXT("scope"),DefaultScope);
+            const auto Matches=[&](const FString& Name,const FString& Language,const FString& Qualifier)
+            {
+                return CharacterProof::Same(Name,Text) && CharacterProof::Same(Language,Locale) &&
+                    CharacterProof::Same(Qualifier,Scope);
+            };
+            bool Match=Matches(CharacterProof::Field(*Entry,TEXT("canonicalName")),DefaultLocale,DefaultScope);
+            const TArray<TSharedPtr<FJsonValue>>* Aliases=nullptr;
+            if (!(*Entry)->TryGetArrayField(TEXT("aliases"),Aliases) || !Aliases) return false;
+            for (const auto& Alias:*Aliases)
+            {
+                if (!Alias) return false;
+                FString AliasText,AliasLocale=DefaultLocale,AliasScope=DefaultScope;
+                if (Alias->Type==EJson::String) AliasText=Alias->AsString();
+                else if (Alias->Type==EJson::Object)
+                {
+                    const auto A=Alias->AsObject();
+                    if (!A->TryGetStringField(TEXT("text"),AliasText) || !A->TryGetStringField(TEXT("locale"),AliasLocale) ||
+                        !A->TryGetStringField(TEXT("scope"),AliasScope)) return false;
+                }
+                else return false;
+                if (Matches(AliasText,AliasLocale,AliasScope)) Match=true;
+            }
+            if (!Match) continue;
+            FOGCanonicalIdentityResolution Result;
+            if (!ResolveExternal(Namespace,CanonicalId,Found,Result,Error) || !Found ||
+                Result.MappingReceiptId!=CharacterProof::Id(State,TEXT("mapping_receipt_id"))) return false;
+            Results.Add(MoveTemp(Result));
+        }
+        if (!Next.IsValid()) break;
+        if (Page.IsEmpty() || Next!=Page.Last() || (Cursor.IsValid() && Next.ToString()<=Cursor.ToString()))
+            return CharacterProof::Fail(Error,TEXT("The canonical Character alias page did not advance."));
+        Cursor=Next;
+    }
+    if (!Stamp(After) || Before!=After)
+        return CharacterProof::Fail(Error,TEXT("Canonical Character aliases changed while resolving the exact name."));
+    Out=MoveTemp(Results); return true;
+}

@@ -54,9 +54,32 @@ struct OFFLINEGAME_API FOGCanonicalIdentityResolution
     FOGContentId NoWorldIdentity;
     FOGContentId RequestedNoWorldIdentity;
     bool bHistoricalLocalAlias=false;
+    bool bHistoricalAuthority=false;
+    FString RequestedAuthorityRevision;
+    FString RequestedEntryDigest;
+    FString AuthoritySourceSha256;
+    FString CanonicalObject;
+    FString CanonicalName;
+    FString EntryDigest;
     FString Lifecycle;
+    FString AssociationStatus;
     FString AsterionAssociationJson;
-    FOGEntityId MappingReceiptId;
+    FString CharacterAuthority,CharacterRevision,CharacterObject;
+    FOGContentId LinkDefinitionId;
+    FOGEntityId MappingReceiptId,PreviousMappingReceiptId,RequestedMappingReceiptId;
+    int64 AdmittedTick=-1;
+    /** Filled only by ResolveManifestation; a CH mapping never supplies these. */
+    FOGEntityId ManifestationId,OwningRulerId,OriginPullEventId;
+    FOGContentId ActiveVersionId;
+    int64 AcquisitionWorldTick=-1;
+    int64 AcquisitionOrdinal=-1;
+    /** This identifies a reference, never execution ability, physical
+     * presence, a right to use assets, or migration of a historical copy. */
+    bool HasCurrentCharacterReference() const
+    {
+        return !bHistoricalLocalAlias && !bHistoricalAuthority && Lifecycle==TEXT("active") && AssociationStatus==TEXT("associated") &&
+            !CharacterAuthority.IsEmpty() && !CharacterRevision.IsEmpty() && !CharacterObject.IsEmpty();
+    }
 };
 
 class OFFLINEGAME_API FOGCanonicalIdentityLinkService
@@ -71,6 +94,11 @@ public:
         FString& Error,bool* bPending=nullptr);
     bool Admit(const FOGPreparedCanonicalIdentityLink& Prepared,const FOGAsterionInvocationResult& Proof,int64 Tick,FString& Error);
     bool ResolveExternal(const FString& AuthorityNamespace,const FString& CanonicalCharacterId,
+        bool& bFound,FOGCanonicalIdentityResolution& Out,FString& Error) const;
+    /** Exact historical address only. The admitted revision and the local
+     * receipt are both required; neither a name nor a later head substitutes. */
+    bool ResolveAtReceipt(const FString& AuthorityNamespace,const FString& CanonicalCharacterId,
+        const FString& AuthorityRevision,const FOGEntityId& ReceiptId,
         bool& bFound,FOGCanonicalIdentityResolution& Out,FString& Error) const;
     bool ResolveLocal(const FOGContentId& Identity,bool& bFound,FOGCanonicalIdentityResolution& Out,FString& Error) const;
     bool ResolveManifestation(const FOGEntityId& Manifestation,bool& bFound,FOGCanonicalIdentityResolution& Out,FString& Error) const;

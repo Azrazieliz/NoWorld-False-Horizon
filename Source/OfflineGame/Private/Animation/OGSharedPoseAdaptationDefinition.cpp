@@ -112,5 +112,44 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
             Limited.Add(Limit.Bone);
         }
     }
+    TMap<FName,TSet<FName>> BalancedActions;
+    for (const auto& Group:BalanceGroups)
+    {
+        if (Group.Key.IsNone() || Keys.Contains(Group.Key) || Group.ComponentTag.IsNone() || Group.Driver.IsNone() ||
+            !Names(Group.PrimaryActions,false) || !Names(Group.RequiredCapabilities,true) ||
+            !Names(Group.SupportChains,false) || Group.MinimumSupports<1 || Group.MinimumSupports>Group.SupportChains.Num() ||
+            Group.MassBodies.IsEmpty() || !Unit(Group.MinimumSupportUpDot) || Group.MinimumSupportUpDot<=0 ||
+            !Nonnegative(Group.MaximumPlanarCentimeters) || !Nonnegative(Group.MaximumVerticalCentimeters) ||
+            (Group.MaximumPlanarCentimeters==0 && Group.MaximumVerticalCentimeters==0) ||
+            !Nonnegative(Group.MaximumCentimetersPerSecond) || Group.MaximumCentimetersPerSecond<=0 ||
+            !Nonnegative(Group.MaximumProbeDriftCentimeters) || Group.ClearanceChannel.GetValue()>=ECC_MAX ||
+            Group.MaximumLOD<INDEX_NONE)
+        { Error=TEXT("Balance needs real supporting chains, mass sources, explicit body, bounded adjustment and clearance."); return false; }
+        Keys.Add(Group.Key);
+        auto& Assigned=BalancedActions.FindOrAdd(Group.ComponentTag);
+        for (const auto Action:Group.PrimaryActions)
+        {
+            if (Assigned.Contains(Action))
+            { Error=TEXT("A physical body must have only one balance owner for an action."); return false; }
+            Assigned.Add(Action);
+        }
+        TSet<FName> Bodies;
+        for (const auto& Body:Group.MassBodies)
+        {
+            if (Body.Bone.IsNone() || Bodies.Contains(Body.Bone) || !Nonnegative(Body.ClearanceRadiusCentimeters) ||
+                Body.ClearanceRadiusCentimeters<=0 || !FMath::IsFinite(Body.ClearanceRadiusCentimeters+Group.MaximumProbeDriftCentimeters))
+            { Error=TEXT("Each unique mass source must declare a finite volume for measuring clearance."); return false; }
+            Bodies.Add(Body.Bone);
+        }
+        for (const auto Key:Group.SupportChains)
+        {
+            const auto* Support=Chains.FindByPredicate([&](const auto& Chain){return Chain.Key==Key;});
+            if (!Support || Support->Target!=EOGSharedPoseTarget::GroundContact || Support->Weight<=0 ||
+                (!Support->ComponentTag.IsNone() && Support->ComponentTag!=Group.ComponentTag) ||
+                !Support->ContactWindows.ContainsByPredicate([](const auto& W){return W.bPlantOnSupport;}) ||
+                Group.PrimaryActions.ContainsByPredicate([&](const auto Action){return !Support->PrimaryActions.Contains(Action);}))
+            { Error=TEXT("A balance support must select a measured planting window on an applicable ground chain."); return false; }
+        }
+    }
     return true;
 }
