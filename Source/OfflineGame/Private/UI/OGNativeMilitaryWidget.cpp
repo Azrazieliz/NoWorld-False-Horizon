@@ -10,6 +10,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
+#include "Serialization/JsonSerializer.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "World/OGFactionWarService.h"
@@ -66,10 +67,11 @@ void UOGNativeMilitaryWidget::NativeDestruct()
     if(auto* Core=ObservedCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     ObservedCore.Reset(); ClearReview(); Super::NativeDestruct();
 }
-void UOGNativeMilitaryWidget::ClearReview(){RequestId={};Reviewed={};ReviewedRequest={};}
+void UOGNativeMilitaryWidget::ClearReview(){RequestId={};Reviewed={};ReviewedRequest={};Waiting={};VisibleDelays.Reset();}
 void UOGNativeMilitaryWidget::ClearContext()
 {
     ClearReview(); Owner=HoldingId=RootLocation=WarId=FrontId={};DefinitionId={};SelectedObjective={};
+    HistoryWar={};HistoryFrom={};HistoryActions.Reset();
     Armies.Reset();Opponents.Reset();Wars.Reset();Fronts.Reset();OwnedForces.Reset();ReportedForces.Reset();
     Definitions.Reset();Objectives.Reset();FrontLocations.Reset();Feedback.Reset(); if(Body) Body->ClearChildren();
 }
@@ -230,9 +232,16 @@ bool UOGNativeMilitaryWidget::ReadRequest(FOGMilitaryOperationRequest& Out)const
 }
 void UOGNativeMilitaryWidget::Rebuild()
 {
-    if(!Body||!WidgetTree)return;Body->ClearChildren();
+    if(!Body||!WidgetTree)return;Body->ClearChildren();VisibleDelays.Reset();HistoryActions.Reset();
     UOGGameCoreSubsystem* Core=nullptr;UOGGate12RulerSessionSubsystem* Session=nullptr;IOGWorldStore* Store=nullptr;FString Error;
     if(!Resolve(Core,Session,Store,Error))return;
+    if(Waiting.OperationId.IsValid() && RequestId.IsValid())
+    {
+        if(Waiting.WarId!=WarId || Waiting.HoldingId!=HoldingId){ClearReview();return;}
+        ShowWaitingOrder(*Store);
+        if(auto* Theme=UOGReactiveUiSubsystem::Find(this))Theme->TrackTree(this);
+        return;
+    }
     if(!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error)){Text(FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString());return;}
     Text(TEXT("DIRECT YOUR FORCES"),true);Text(TEXT("Choose the objective and forces. Commanders act according to their capabilities and circumstances."));
     if(!Feedback.IsEmpty())Text(Feedback);
@@ -257,6 +266,8 @@ void UOGNativeMilitaryWidget::Rebuild()
     if(RequestId.IsValid())
     {
         Text(TEXT("ORDER REVIEW"),true);
+        Text(TEXT("First stage · ")+FText::AsNumber(Reviewed.InitialDurationTicks).ToString()+
+            (Reviewed.bLocalDuration?TEXT(" local ticks after admission"):TEXT(" World ticks after admission")));
         for(const auto& Army:Reviewed.Armies)
         {
             Text(ChoiceLabel(OwnedForces,Army.ArmyId)+TEXT(" · ")+FText::AsNumber(Army.Headcount).ToString()+TEXT(" members"));
@@ -282,20 +293,50 @@ void UOGNativeMilitaryWidget::Rebuild()
             TEXT("You no longer have the required command authority."));
         Button(TEXT("ISSUE ORDER"),TEXT("confirm"),Reviewed.bMayRequest);Button(TEXT("CANCEL REVIEW"),TEXT("cancel"));
     }
-    Text(TEXT("COMMAND HISTORY"),true);TArray<FOGWarOrderRecord> Orders;
-    if(Store->ListWarOrders(WarId,Orders,Error))
-    {
-        Orders.Sort([](const auto&A,const auto&B){return A.IssuedWorldTick==B.IssuedWorldTick?A.OrderId.ToString()<B.OrderId.ToString():A.IssuedWorldTick>B.IssuedWorldTick;});
-        int32 Shown=0;for(const auto& Order:Orders)
-            if(Order.IssuerEntityId==Owner&&Order.IssuedWorldTick<=Core->GetCanonicalWorldTick())
-            {Text(Label(TEXT("world.military_operation"),Order.IntentId,TEXT("Military order"))+TEXT(" · ")+CommandOutcome(Order.OutcomeState));++Shown;}
-        if(!Shown)Text(TEXT("You have not issued an order in this war."));
-    }
+    ShowCommandHistory(*Store,Core->GetCanonicalWorldTick());
     if(auto* Theme=UOGReactiveUiSubsystem::Find(this))Theme->TrackTree(this);
+}
+void UOGNativeMilitaryWidget::ShowCommandHistory(IOGWorldStore& Store,int64 At)
+{
+    Text(TEXT("COMMAND HISTORY"),true);
+    if(HistoryWar!=WarId){HistoryWar=WarId;HistoryFrom={};}
+    // Viewport batch only. Retain the two visible boundaries, not all prior
+    // pages or the underlying command, opponent and consequence documents.
+    constexpr int32 PageSize=8;
+    FOGIssuedOrderPage Page;FOGCanonicalReadStamp Before,After;FString Error;
+    const bool Stamped=Store.TryGetCanonicalReadStamp(Before);
+    if(!Store.ListIssuedWarOrdersPage(WarId,Owner,At,HistoryFrom,PageSize,Page,Error) ||
+        (Stamped && (!Store.TryGetCanonicalReadStamp(After) || Before!=After)))
+    {
+        Text(TEXT("Command history is unavailable. Refresh to read the current campaign."));
+        if(!RequestId.IsValid())Button(TEXT("REFRESH HISTORY"),TEXT("refresh"));
+        return;
+    }
+    const auto OfferPage=[&](const FOGIssuedOrderCursor& Cursor)
+    {
+        if(!Cursor.OrderId.IsValid() || RequestId.IsValid())return;
+        const FString Action=(Cursor.bTowardNewer?TEXT("newer/"):TEXT("older/"))+WarId.ToString()+TEXT("/")+Cursor.OrderId.ToString();
+        HistoryActions.Add(Action,Cursor);
+        Button(Cursor.bTowardNewer?TEXT("NEWER ORDERS"):TEXT("OLDER ORDERS"),Action);
+    };
+    OfferPage(Page.Newer);
+    for(const auto& Order:Page.Rows)
+    {
+        Text(Label(TEXT("world.military_operation"),Order.IntentId,TEXT("Military order"))+TEXT(" · ")+CommandOutcome(Order.OutcomeState));
+        if(Order.OutcomeState==TEXT("delayed") && !RequestId.IsValid())
+        {
+            const FString Action=TEXT("wait/")+Order.OrderId.ToString();
+            VisibleDelays.Add(Action,Order.OrderId);Button(TEXT("REVIEW DELAY"),Action);
+        }
+    }
+    OfferPage(Page.Older);
+    if(Page.Rows.IsEmpty())
+        Text(HistoryFrom.OrderId.IsValid()?TEXT("No more orders on this page."):TEXT("You have not issued an order in this war."));
+    if(HistoryFrom.OrderId.IsValid() && !RequestId.IsValid())Button(TEXT("MOST RECENT ORDERS"),TEXT("refresh"));
 }
 void UOGNativeMilitaryWidget::Select(FName Field,const FString& Value)
 {
-    if(bBusy)return;
+    if(bBusy || Waiting.OperationId.IsValid())return;
     if(Field==TEXT("war")){const auto* Id=Wars.Find(Value);if(!Id)return;WarId=*Id;FrontId={};Armies.Reset();Opponents.Reset();SelectedObjective={};}
     else if(Field==TEXT("front")){const auto*Id=Fronts.Find(Value);if(!Id)return;FrontId=*Id;SelectedObjective={};}
     else if(Field==TEXT("operation")){const auto*Id=Definitions.Find(Value);if(!Id)return;DefinitionId=*Id;}
@@ -316,6 +357,31 @@ void UOGNativeMilitaryWidget::Invoke(const FString& Action)
     if(bBusy)return;
     UOGGameCoreSubsystem* Core=nullptr;UOGGate12RulerSessionSubsystem* Session=nullptr;IOGWorldStore* Store=nullptr;FString Error;
     if(!Resolve(Core,Session,Store,Error)){ClearContext();return;}
+    if(Action==TEXT("cancel")||Action==TEXT("refresh"))
+    {
+        if(Action==TEXT("refresh"))HistoryFrom={};
+        ClearReview();Feedback.Reset();Rebuild();return;
+    }
+    if(const auto* Page=HistoryActions.Find(Action); Page && HistoryWar==WarId && !RequestId.IsValid())
+    {
+        HistoryFrom=*Page;Feedback.Reset();Rebuild();return;
+    }
+    if(Waiting.OperationId.IsValid())
+    {
+        if(RequestId.IsValid() && Action==TEXT("ask/")+RequestId.ToString()) AskAgain(*Core,*Session,*Store);
+        return;
+    }
+    if(const auto* Selected=VisibleDelays.Find(Action); Selected && !RequestId.IsValid())
+    {
+        const auto Order=*Selected;ClearReview();Feedback.Reset();
+        FOGMilitaryWaitReview Current;
+        if(!FOGFactionWarService(*Store).ReviewMilitaryWait(Owner,WarId,HoldingId,Order,Core->GetCanonicalWorldTick(),
+            Core->GetOptionalPackageHost(),Current,Error))
+            Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        else if(!Current.bCanAsk)Feedback=TEXT("The next decision is already scheduled. No new request is needed.");
+        else {Waiting=MoveTemp(Current);RequestId=FOGEntityId::NewId();}
+        Rebuild();return;
+    }
     if(Action.StartsWith(TEXT("army/"))||Action.StartsWith(TEXT("opponent/")))
     {
         const bool Own=Action.StartsWith(TEXT("army/"));const auto& Choices=Own?OwnedForces:ReportedForces;auto& Selected=Own?Armies:Opponents;
@@ -323,7 +389,6 @@ void UOGNativeMilitaryWidget::Invoke(const FString& Action)
         {if(Selected.Contains(Pair.Value))Selected.Remove(Pair.Value);else Selected.Add(Pair.Value);ClearReview();Feedback.Reset();Rebuild();return;}
         return;
     }
-    if(Action==TEXT("cancel")||Action==TEXT("refresh")){ClearReview();Feedback.Reset();Rebuild();return;}
     if(Action!=TEXT("review")&&Action!=TEXT("confirm"))return;
     const auto PriorRequest=RequestId;
     const auto PriorObjective=SelectedObjective;
@@ -354,7 +419,79 @@ void UOGNativeMilitaryWidget::Invoke(const FString& Action)
     {TGuardValue<bool> Busy(bBusy,true);Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error);}
     if(!IsValid(Core)||!Core->IsCoreReady()||Core->GetWorldStore()!=Store||Owner!=PreviousOwner||HoldingId!=PreviousHolding||
         !IsValid(Session)||!Session->IsBoundToStoredRuler()||Session->BoundRulerId!=PreviousOwner)return;
-    if(Applied){ClearReview();Feedback=TEXT("Your order and the commander's response have been recorded. Follow the campaign here.");}
+    if(Applied){ClearReview();HistoryFrom={};Feedback=TEXT("Your order and the commander's response have been recorded. Follow the campaign here.");}
     else Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+    Rebuild();
+}
+
+void UOGNativeMilitaryWidget::ShowWaitingOrder(IOGWorldStore& Store)
+{
+    Text(TEXT("REVIEW DELAY"),true);
+    Text(Label(TEXT("world.military_operation"),Waiting.DefinitionId,TEXT("Military order"))+
+        TEXT(" · Stage ")+FText::AsNumber(Waiting.StageNumber).ToString(),true);
+    if(!Feedback.IsEmpty())Text(Feedback);
+    if(Waiting.FrontId.IsValid())
+    {
+        const FString Front=ChoiceLabel(Fronts,Waiting.FrontId);
+        if(!Front.IsEmpty())Text(Front);
+    }
+    for (const auto& Army:Waiting.Assigned) Text(KnownEntityTitle(Store,Army,TEXT("Assigned army")));
+    if(Waiting.ObjectiveId.IsValid())
+        Text(Label(TEXT("war_objective"),Waiting.ObjectiveId,TEXT("Original objective")));
+    if(Waiting.bAlreadyPaid)
+        Text(TEXT("This stage has already been paid for. Ask for the outcome to be assessed again, without paying twice."));
+    else
+    {
+        Text(Waiting.bAwaitingCommand?
+            TEXT("The commander has not accepted this order. Ask for a new decision on the original terms."):
+            TEXT("The assigned forces are waiting to start this stage. Ask for its conditions to be checked again."));
+        Text(FText::AsNumber(Waiting.DurationTicks).ToString()+
+            (Waiting.bLocalDuration?TEXT(" local ticks after admission"):TEXT(" World ticks after admission")));
+        for(const auto& Cost:Waiting.Costs)
+            Text(Label(TEXT("resource"),Cost.ResourceId,TEXT("Resource"))+TEXT(" · ")+FText::AsNumber(Cost.Amount).ToString()+
+                TEXT(" on admission · ")+FText::AsNumber(Waiting.Balances.FindRef(Cost.ResourceId)).ToString()+TEXT(" available"));
+        if(Waiting.bDeclaringObjective)Text(TEXT("The proposed objective will be established only if this stage begins."));
+        Text(TEXT("The original costs apply only if this stage can begin."));
+    }
+    Text(TEXT("The same order may remain delayed. No new forces are assigned and no outcome is guaranteed."));
+    Button(TEXT("ASK FOR RECONSIDERATION"),TEXT("ask/")+RequestId.ToString(),Waiting.bCanAsk);
+    Button(TEXT("CANCEL REVIEW"),TEXT("cancel"));
+}
+
+void UOGNativeMilitaryWidget::AskAgain(UOGGameCoreSubsystem& Core,UOGGate12RulerSessionSubsystem& Session,IOGWorldStore& Store)
+{
+    if(!RequestId.IsValid() || !Waiting.bCanAsk || Waiting.HoldingId!=HoldingId || Waiting.WarId!=WarId)return;
+    FString Error;
+    FOGMilitaryWaitReview Current;
+    if(!FOGFactionWarService(Store).ReviewMilitaryWait(Owner,WarId,HoldingId,Waiting.OrderId,Core.GetCanonicalWorldTick(),
+        Core.GetOptionalPackageHost(),Current,Error) || !Current.bCanAsk)
+    {ClearReview();Feedback=TEXT("This order is no longer waiting on the same terms. Nothing was submitted.");Rebuild();return;}
+    if (Waiting.Witness!=Current.Witness || Waiting.OperationId!=Current.OperationId)
+    {
+        Waiting=MoveTemp(Current);RequestId=FOGEntityId::NewId();
+        Feedback=TEXT("The campaign changed. Check the current terms before asking again.");Rebuild();return;
+    }
+    FOGWorldStrategicCommand Command;Command.Action=EOGWorldStrategicAction::ReconsiderMilitaryOrder;
+    Command.RequestId=RequestId;Command.SubjectId=Waiting.OrderId;Command.TargetId=Waiting.OperationId;Command.TerritoryId=HoldingId;
+    auto Payload=MakeShared<FJsonObject>();Payload->SetStringField(TEXT("war_id"),WarId.ToString());
+    Payload->SetStringField(TEXT("military_wait_witness"),Waiting.Witness);Command.PayloadJson.Reset();
+    if(!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson)))
+    {ClearReview();Feedback=TEXT("The review could not be retained. No request was made.");Rebuild();return;}
+    const auto PreviousOwner=Owner,PreviousHolding=HoldingId;FOGWorldStrategicCommandResult Result;bool Applied=false;
+    {TGuardValue<bool> Busy(bBusy,true);Applied=Core.ExecuteWorldStrategicCommand(Command,Result,Error);}
+    if(!IsValid(&Core) || !Core.IsCoreReady() || Core.GetWorldStore()!=&Store || PreviousOwner!=Owner || PreviousHolding!=HoldingId ||
+        !IsValid(&Session) || !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=PreviousOwner || RequestId!=Command.RequestId)return;
+    ClearReview();
+    if(!Applied)Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+    else
+    {
+        bool Found=false;FOGWorldEvent Receipt;
+        const bool Recorded=Result.EntityId==Command.TargetId && Result.ReceiptId.IsValid() &&
+            Store.TryReadWorldEvent(Result.ReceiptId,Found,Receipt,Error) && Found && Receipt.EventId==Result.ReceiptId &&
+            Receipt.EventType==TEXT("world.strategic_command_applied") && Receipt.PrimaryEntity==Owner &&
+            Receipt.RelatedEntities.Contains(Command.TargetId) && Receipt.RelatedEntities.Contains(Command.RequestId);
+        Feedback=Recorded?TEXT("Reconsideration was requested for the original order. Check its next decision in Command history."):
+            TEXT("The decision could not be confirmed here. Check Command history before asking again.");
+    }
     Rebuild();
 }

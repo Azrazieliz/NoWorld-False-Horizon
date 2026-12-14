@@ -182,7 +182,8 @@ bool Continue(IOGWorldStore& Store,const FOGEntityId& Operation,const FRecord& S
     R.OrderId=Id(State,TEXT("order_id")); R.WarId=Id(State,TEXT("war_id")); R.FrontId=Id(State,TEXT("front_id"));
     R.IssuerId=Id(State,TEXT("owner_id")); R.DefinitionId=FOGContentId(State->GetStringField(TEXT("definition_id")));
     if (!Decode(State,R,Error) || !Rejoin(Store,R,Own,Operation,State,At,Denied,Error)) return false;
-    return !Denied.IsEmpty() || OGMilitaryObjectives::RejoinUnpaid(Store,R,State,At,Denied,Error);
+    return !Denied.IsEmpty() || State->GetStringField(TEXT("status"))==TEXT("awaiting_outcome") ||
+        OGMilitaryObjectives::RejoinUnpaid(Store,R,State,At,Denied,Error);
 }
 
 bool EnrolledScope(const FRecord& State,const FOGArmyRecord& Army,FOGEntityId& Out)

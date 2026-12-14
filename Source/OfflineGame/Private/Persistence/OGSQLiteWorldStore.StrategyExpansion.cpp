@@ -1671,6 +1671,113 @@ bool FOGSQLiteWorldStore::ListWarOrders(
     return true;
 }
 
+namespace OGIssuedOrderStorage
+{
+// Older readable IDs may compare differently as database strings. A
+// sparse exception index keeps the normal path a pair of seeks even for
+// campaigns with many same-tick orders. Never hide an older issuer alias.
+FString LegacyPredicate()
+{
+    const auto NonCanonical=[](const TCHAR* Name)
+    {
+        return FString::Printf(
+            TEXT("typeof(%s)<>'text' OR instr(%s,char(0))<>0 OR length(%s)<>36 ")
+            TEXT("OR substr(%s,9,1)<>'-' OR substr(%s,14,1)<>'-' ")
+            TEXT("OR substr(%s,19,1)<>'-' OR substr(%s,24,1)<>'-' ")
+            TEXT("OR length(replace(%s,'-',''))<>32 OR %s GLOB '*[^a-f0-9-]*' ")
+            TEXT("OR %s='00000000-0000-0000-0000-000000000000'"),
+            Name,Name,Name,Name,Name,Name,Name,Name,Name,Name);
+    };
+    return NonCanonical(TEXT("issuer_entity_id"))+TEXT(" OR ")+NonCanonical(TEXT("order_entity_id"))+
+        TEXT(" OR typeof(issued_world_tick)<>'integer'");
+}
+}
+
+bool FOGSQLiteWorldStore::EnsureIssuedOrderIndexes(FString& Error) const
+{
+    return ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_orders_issuer_seek ON war_orders(")
+        TEXT("war_entity_id,issuer_entity_id,issued_world_tick DESC,order_entity_id ASC);"),Error) &&
+        ExecuteSql(FString::Printf(TEXT("CREATE INDEX IF NOT EXISTS idx_orders_issuer_legacy ")
+            TEXT("ON war_orders(war_entity_id) WHERE %s;"),*OGIssuedOrderStorage::LegacyPredicate()),Error);
+}
+
+bool FOGSQLiteWorldStore::ListIssuedWarOrdersPage(const FOGEntityId& War,const FOGEntityId& Issuer,int64 At,
+    const FOGIssuedOrderCursor& From,int32 Limit,FOGIssuedOrderPage& Out,FString& Error) const
+{
+    Out={}; Error.Reset();
+    if (!Database || !War.IsValid() || !Issuer.IsValid() || At<0 || Limit<=0 ||
+        (From.bTowardNewer && !From.OrderId.IsValid()))
+    { Error=TEXT("Command history needs a current campaign, issuer and valid page."); return false; }
+
+    bool Legacy=false;
+    {
+        const auto Query=FString::Printf(TEXT("SELECT 1 FROM war_orders WHERE war_entity_id=?1 AND (%s) LIMIT 1;"),
+            *OGIssuedOrderStorage::LegacyPredicate());
+        sqlite3_stmt* S=nullptr;
+        ON_SCOPE_EXIT { if (S) sqlite3_finalize(S); };
+        if (sqlite3_prepare_v2(Database,TCHAR_TO_UTF8(*Query),-1,&S,nullptr)!=SQLITE_OK ||
+            !BindExpansionText(S,1,War.ToString()))
+        { Error=LastError(TEXT("Prepare original command spelling check")); return false; }
+        const int Step=sqlite3_step(S);
+        if (Step!=SQLITE_DONE && Step!=SQLITE_ROW)
+        { Error=LastError(TEXT("Read original command spelling check")); return false; }
+        Legacy=Step==SQLITE_ROW;
+    }
+    if (Legacy) return IOGWorldStore::ListIssuedWarOrdersPage(War,Issuer,At,From,Limit,Out,Error);
+
+    FOGIssuedOrderPage Page;
+    bool More=false;
+    const auto Seek=[&](bool SameTick)
+    {
+        FString Query=TEXT("SELECT o.order_entity_id,o.issued_world_tick,o.intent_content_id,o.outcome_state,")
+            TEXT("o.recipient_entity_id,o.front_entity_id,f.front_entity_id IS NOT NULL ")
+            TEXT("FROM war_orders o LEFT JOIN war_fronts f ON f.front_entity_id=o.front_entity_id ")
+            TEXT("AND f.war_entity_id=o.war_entity_id WHERE o.war_entity_id=?1 AND o.issuer_entity_id=?2 ")
+            TEXT("AND o.issued_world_tick<=?3 ");
+        if (SameTick) Query+=From.bTowardNewer
+            ? TEXT("AND o.issued_world_tick=?4 AND o.order_entity_id<?5 ")
+            : TEXT("AND o.issued_world_tick=?4 AND o.order_entity_id>?5 ");
+        else if (From.OrderId.IsValid()) Query+=From.bTowardNewer
+            ? TEXT("AND o.issued_world_tick>?4 ") : TEXT("AND o.issued_world_tick<?4 ");
+        Query+=From.bTowardNewer
+            ? TEXT("ORDER BY o.issued_world_tick ASC,o.order_entity_id DESC LIMIT ?6;")
+            : TEXT("ORDER BY o.issued_world_tick DESC,o.order_entity_id ASC LIMIT ?6;");
+        sqlite3_stmt* S=nullptr;
+        ON_SCOPE_EXIT { if (S) sqlite3_finalize(S); };
+        if (sqlite3_prepare_v2(Database,TCHAR_TO_UTF8(*Query),-1,&S,nullptr)!=SQLITE_OK ||
+            !BindExpansionText(S,1,War.ToString()) || !BindExpansionText(S,2,Issuer.ToString()) ||
+            sqlite3_bind_int64(S,3,At)!=SQLITE_OK ||
+            (From.OrderId.IsValid() && sqlite3_bind_int64(S,4,From.IssuedWorldTick)!=SQLITE_OK) ||
+            (SameTick && !BindExpansionText(S,5,From.OrderId.ToString())) ||
+            sqlite3_bind_int64(S,6,static_cast<int64>(Limit)-Page.Rows.Num()+1)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare issued command history")); return false; }
+        for (;;)
+        {
+            const int Step=sqlite3_step(S);
+            if (Step==SQLITE_DONE) return true;
+            if (Step!=SQLITE_ROW) { Error=LastError(TEXT("Read issued command history")); return false; }
+            if (Page.Rows.Num()==Limit) { More=true; return true; }
+            FOGIssuedOrderSummary Row;
+            const auto StoredId=ExpansionColumnText(S,0);
+            Row.OrderId=ParseExpansionEntityId(StoredId);
+            Row.IssuedWorldTick=sqlite3_column_int64(S,1);
+            Row.IntentId=FOGContentId(ExpansionColumnText(S,2));
+            Row.OutcomeState=FName(*ExpansionColumnText(S,3));
+            if (!Row.OrderId.IsValid() || !StoredId.Equals(Row.OrderId.ToString(),ESearchCase::CaseSensitive) ||
+                Row.IssuedWorldTick>At || !Row.IntentId.IsValid() || Row.OutcomeState.IsNone() ||
+                !ParseExpansionEntityId(ExpansionColumnText(S,4)).IsValid() ||
+                (sqlite3_column_type(S,5)!=SQLITE_NULL &&
+                    (!ParseExpansionEntityId(ExpansionColumnText(S,5)).IsValid() || !sqlite3_column_int(S,6))))
+            { Error=TEXT("Command history no longer matches an issued order and its campaign."); return false; }
+            Page.Rows.Add(MoveTemp(Row));
+        }
+    };
+    if (From.OrderId.IsValid() && !Seek(true)) return false;
+    if (!More && !Seek(false)) return false;
+    Page.Finish(From,More);
+    Out=MoveTemp(Page); return true;
+}
+
 bool FOGSQLiteWorldStore::UpsertWarParticipantHistory(
     const FOGWarParticipantHistoryRecord& History,
     FString& OutError)

@@ -234,3 +234,18 @@ struct OFFLINEGAME_API FOGMilitaryOperationReview
     FName BlockedReason;
     FString Witness;
 };
+
+/** Reassessing an existing order never selects new forces, pays a second
+ * time, grants an outcome or reveals the opposing force's live state. */
+struct OFFLINEGAME_API FOGMilitaryWaitReview
+{
+    FOGEntityId OrderId,OperationId,WarId,FrontId,HoldingId,LocationId;
+    FOGContentId DefinitionId,ObjectiveId;
+    TArray<FOGEntityId> Assigned;
+    TArray<FOGProjectResourceCost> Costs;
+    TMap<FOGContentId,int64> Balances;
+    int32 StageNumber=0;
+    int64 DurationTicks=0;
+    bool bLocalDuration=false,bAwaitingCommand=false,bAlreadyPaid=false,bCanAsk=false,bDeclaringObjective=false;
+    FString Witness;
+};

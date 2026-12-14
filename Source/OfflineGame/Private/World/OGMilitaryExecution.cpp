@@ -13,6 +13,7 @@
 #include "OGMilitaryIntervention.h"
 #include "OGMilitaryAdmission.h"
 #include "OGMilitaryObjectives.h"
+#include "OGMilitaryWait.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
 
@@ -129,9 +130,7 @@ bool UOGArmyConstitutionDefinition::ValidateDefinition_Implementation(FString& E
     return true;
 }
 
-namespace
-{
-bool ForcesOnWarSides(const FOGWarRecord& War,const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing)
+bool OGMilitaryLogistics::ForcesOnWarSides(const FOGWarRecord& War,const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing)
 {
     TOptional<int32> Side;
     for (const auto& Army:Own)
@@ -148,6 +147,8 @@ bool ForcesOnWarSides(const FOGWarRecord& War,const TArray<FOGArmyRecord>& Own,c
     }
     return true;
 }
+namespace
+{
 bool ReadWarSide(IOGWorldStore& Store,const FOGEntityId& WarId,const TArray<FOGArmyRecord>& Own,
     const TArray<FOGArmyRecord>& Opposing,FOGWarRecord& War,FString& Error)
 {
@@ -758,11 +759,12 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     FString WaitingReason; if (State->TryGetStringField(TEXT("waiting_reason"),WaitingReason)) Payload->SetStringField(TEXT("reason"),WaitingReason);
     FOGEntityId EventId;
     const FName OrderState=Status==TEXT("active") ? FName(TEXT("executing")) : Status==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
+    const auto Reserved=OGMilitaryWait::Reserve(State,Payload,OutDueWorldTick);
     if (!OGMilitaryObjectives::PublishPaid(Store,Operation,State,Payload,Error) ||
         !Write(Store,Operation,TEXT("military_operation"),State,WorldTick,WorldTick,Error) ||
         !RecordWarOrderOutcome(OrderId,OrderState,Json(Payload),WorldTick,Error) ||
         !Emit(Store,Status==TEXT("active") ? FName(TEXT("war.operation_started")) : FName(TEXT("war.command_decided")),Operation,WorldTick,Payload,{Request.WarId,OrderId},EventId,Error,
-            Id(State,TEXT("phase_admission_receipt_id"))) ||
+            Reserved) ||
         !Store.CommitTransaction(Error)) return false;
     Committed=true; OutOperationId=Operation; return true;
 }
@@ -789,6 +791,7 @@ bool FOGFactionWarService::RefreshMilitaryDeadline(const FOGEntityId& OperationI
     }
     bool Local=false; FString Timer;
     State->TryGetStringField(TEXT("timer_kind"),Timer);
+    if (Timer==TEXT("owner_reconsideration")) return true;
     if (Timer==TEXT("admission"))
     {
         if (!Legacy) return true;
@@ -945,6 +948,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
     }
     if (Due<0 || WorldTick<Due) { OutNextDueWorldTick=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+    if (!OGMilitaryWait::ConsumeOwnerWake(Store,OperationId,State,Due,Error)) return false;
     FOGMilitaryOperationPlan Plan;
     if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&Plan,0,0))
     { Error=TEXT("Retained military plan cannot be recovered."); return false; }
@@ -1004,6 +1008,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         Payload->SetStringField(TEXT("outcome"),Current); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
         Payload->SetBoolField(TEXT("effects_applied"),Current==TEXT("active") && Phase.Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}));
         FString Reason; if (State->TryGetStringField(TEXT("waiting_reason"),Reason)) Payload->SetStringField(TEXT("reason"),Reason);
+        const auto Reserved=OGMilitaryWait::Reserve(State,Payload,OutNextDueWorldTick);
         if (!OGMilitaryObjectives::PublishPaid(Store,OperationId,State,Payload,Error)) return false;
         OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         const FName OrderState=Current==TEXT("active") ? FName(TEXT("executing")) : Current==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
@@ -1013,7 +1018,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
             !RecordWarOrderOutcome(Id(State,TEXT("order_id")),OrderState,OutOutcomeJson,WorldTick,Error) ||
             !Emit(Store,TEXT("war.operation_reconsidered"),OperationId,WorldTick,Payload,{War.WarId,Id(State,TEXT("order_id"))},EventId,Error,
-                Id(State,TEXT("phase_admission_receipt_id"))) ||
+                Reserved) ||
             !Store.CommitTransaction(Error)) return false;
         Committed=true; return true;
     }
@@ -1045,13 +1050,14 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         // A later intervention in the same World tick needs a distinct
         // Director ticket and must not inherit the earlier early wake.
         State->RemoveField(TEXT("physical_resolution_pending"));
+        const auto Reserved=OGMilitaryWait::Reserve(State,Waiting,OutNextDueWorldTick);
         if (Sequence==MAX_int64) { Error=TEXT("Military operation history sequence is exhausted."); return false; }
         PutTick(State,TEXT("sequence"),Sequence+1);
         OutOutcomeJson=Json(Waiting); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
             !RecordWarOrderOutcome(Id(State,TEXT("order_id")),TEXT("delayed"),OutOutcomeJson,WorldTick,Error) ||
-            !Emit(Store,TEXT("war.operation_unresolved"),OperationId,WorldTick,Waiting,{War.WarId},EventId,Error) ||
+            !Emit(Store,TEXT("war.operation_unresolved"),OperationId,WorldTick,Waiting,{War.WarId},EventId,Error,Reserved) ||
             !Store.CommitTransaction(Error)) return false;
         Committed=true; return true;
     }

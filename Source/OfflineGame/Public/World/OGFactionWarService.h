@@ -125,6 +125,8 @@ public:
         FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
     bool ReviewMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
         FOGOptionalPackageHost* Host,FOGMilitaryOperationReview& Out,FString& OutError);
+    bool ReviewMilitaryWait(const FOGEntityId& Owner,const FOGEntityId& War,const FOGEntityId& Holding,
+        const FOGEntityId& Order,int64 At,FOGOptionalPackageHost* Host,FOGMilitaryWaitReview& Out,FString& Error);
     bool StartPendingMilitaryOrder(const FOGEntityId& OrderId,int64 WorldTick,
         FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
     bool ObservePhysicalCombatReceipt(const FOGEntityId& ReceiptId,int64 WorldTick,FString& OutError);
@@ -141,6 +143,10 @@ public:
         int64 WorldTick,FString& OutError);
 
 private:
+    friend class FOGWorldStrategicRuntime;
+    bool ReconsiderMilitaryOrder(const FOGEntityId& Owner,const FOGEntityId& War,const FOGEntityId& Holding,
+        const FOGEntityId& Order,const FOGEntityId& Operation,const FOGEntityId& CommandReceipt,
+        const FString& Witness,int64 At,FOGOptionalPackageHost* Host,FString& Error);
     static void CanonicalizeAlliancePair(
         FOGEntityId& InOutA,
         FOGEntityId& InOutB);

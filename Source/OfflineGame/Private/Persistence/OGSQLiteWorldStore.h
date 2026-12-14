@@ -286,6 +286,8 @@ public:
         const FOGEntityId&, bool&, FOGWarOrderRecord&, FString&) const override;
     virtual bool ListWarOrders(
         const FOGEntityId&, TArray<FOGWarOrderRecord>&, FString&) const override;
+    virtual bool ListIssuedWarOrdersPage(const FOGEntityId&,const FOGEntityId&,int64,
+        const FOGIssuedOrderCursor&,int32,FOGIssuedOrderPage&,FString&) const override;
     virtual bool UpsertWarParticipantHistory(
         const FOGWarParticipantHistoryRecord&, FString&) override;
     virtual bool ListWarParticipantHistory(
@@ -487,6 +489,7 @@ private:
     virtual bool ListMerchantStockPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,const FOGContentId&,
         const FOGEntityId&,int32,TArray<FOGItemInstanceRecord>&,FOGEntityId&,bool&,FString&) const override;
     bool EnsureMerchantStockIndexes(FString& Error) const;
+    bool EnsureIssuedOrderIndexes(FString& Error) const;
     virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool&,FString&) override;
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&,

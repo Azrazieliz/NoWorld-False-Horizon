@@ -199,6 +199,50 @@ struct OFFLINEGAME_API FOGWarOrderRecord
     FString OutcomeJson = TEXT("{}");
 };
 
+/** Owner-scoped command history. Display only: neither a command nor an
+ * eligibility witness. A selected order must still rejoin the full record. */
+struct OFFLINEGAME_API FOGIssuedOrderSummary
+{
+    FOGEntityId OrderId;
+    FOGContentId IntentId;
+    FName OutcomeState;
+    int64 IssuedWorldTick=0;
+};
+
+struct OFFLINEGAME_API FOGIssuedOrderCursor
+{
+    FOGEntityId OrderId;
+    int64 IssuedWorldTick=0;
+    bool bTowardNewer=false;
+
+    bool Accepts(const FOGWarOrderRecord& Order) const
+    {
+        if (!OrderId.IsValid()) return !bTowardNewer;
+        if (Order.IssuedWorldTick!=IssuedWorldTick)
+            return bTowardNewer ? Order.IssuedWorldTick>IssuedWorldTick : Order.IssuedWorldTick<IssuedWorldTick;
+        return bTowardNewer ? Order.OrderId.ToString()<OrderId.ToString() : Order.OrderId.ToString()>OrderId.ToString();
+    }
+};
+
+struct OFFLINEGAME_API FOGIssuedOrderPage
+{
+    TArray<FOGIssuedOrderSummary> Rows;
+    FOGIssuedOrderCursor Newer,Older;
+
+    /** Input is in seek direction. Always present descending issue time,
+     * ascending canonical IDs on ties, without a growing stack of pages. */
+    void Finish(const FOGIssuedOrderCursor& From,bool bMore)
+    {
+        if (Rows.IsEmpty()) return;
+        if (From.bTowardNewer)
+            for (int32 A=0,B=Rows.Num()-1;A<B;++A,--B) Rows.Swap(A,B);
+        if (From.bTowardNewer ? bMore : From.OrderId.IsValid())
+            Newer={Rows[0].OrderId,Rows[0].IssuedWorldTick,true};
+        if (From.bTowardNewer ? From.OrderId.IsValid() : bMore)
+            Older={Rows.Last().OrderId,Rows.Last().IssuedWorldTick,false};
+    }
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWarParticipantHistoryRecord
 {

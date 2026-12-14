@@ -16,6 +16,7 @@
 #include "World/OGDomainConstructionManagement.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGMilitaryObjectives.h"
+#include "World/OGMilitaryWait.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
@@ -589,6 +590,20 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.NextDueWorldTick, Error)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    case EOGWorldStrategicAction::ReconsiderMilitaryOrder:
+    {
+        FOGEntityId War; FString Witness;
+        if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error) || Payload->Values.Num()!=2 ||
+            !CommandId(Payload,TEXT("war_id"),War,Error) || !War.IsValid() ||
+            !Payload->TryGetStringField(TEXT("military_wait_witness"),Witness) || Witness.IsEmpty() ||
+            !Command.SubjectId.IsValid() || !Command.TargetId.IsValid() || !Command.TerritoryId.IsValid() ||
+            Command.LocationId.IsValid() || !Command.DefinitionId.IsEmpty() || !Command.Operation.IsNone() ||
+            !Command.Participants.IsEmpty() || !Command.Opponents.IsEmpty() || !Command.Resources.IsEmpty() || Command.Amount!=0)
+        { if (Error.IsEmpty()) Error=TEXT("Only the reviewed original military order can be reconsidered."); return false; }
+        if (!Military.ReconsiderMilitaryOrder(Ruler,War,Command.TerritoryId,Command.SubjectId,Command.TargetId,
+            ReceiptId,Witness,Tick,Host,Error)) return false;
+        Out.EntityId=Command.TargetId; Out.NextDueWorldTick=Tick; break;
+    }
     case EOGWorldStrategicAction::ResumeShipment:
     {
         FString Witness; FOGLogisticsResumeReview Retained;
@@ -675,6 +690,10 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     if (!Synchronize(Tick, false, Error)) return false;
     FName Kind; int64 Revision = 0;
     if (!Store.TryReadEntity(Out.EntityId, Found, Kind, Out.StateJson, Revision, Error)) return false;
+    if ((Command.Action==EOGWorldStrategicAction::MilitaryOperation ||
+         Command.Action==EOGWorldStrategicAction::ReconsiderMilitaryOrder) &&
+        (!Found || Kind!=TEXT("military_operation") || !OGMilitaryWait::CommandSummary(Ruler,Out.EntityId,Out.StateJson,Error)))
+    { if (Error.IsEmpty()) Error=TEXT("The military command lost its original operation."); return false; }
     if (!Found) Out.StateJson = TEXT("{}");
     auto Receipt = MakeShared<FJsonObject>();
     Receipt->SetObjectField(TEXT("intent"), Intent);

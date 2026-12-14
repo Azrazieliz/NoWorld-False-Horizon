@@ -18,7 +18,7 @@ enum class EOGWorldStrategicAction : uint8
     AcquireTerritory, SetCivilizationManager, RerouteShipment,
     BeginIndividualAutonomy, BeginKnowledgeProfile, CommunicateKnowledge, ApplyMemoryOperation,
     BeginExploration, CancelObjectWork, CollectObjectWorkEscrow, CharacterAdvancement, CharacterSkillSelection,
-    ResumeShipment
+    ResumeShipment, ReconsiderMilitaryOrder
 };
 
 /** Native intent; owner and observation time are supplied by the actual player session. */

@@ -392,7 +392,8 @@ bool Apply(IOGWorldStore& Store,const FAction& A,FString& Error)
         if (Issued>A.Opened || (Status!=TEXT("active") && Status!=TEXT("awaiting_outcome")) ||
             !Id(State,AdmissionKey).IsValid() || Id(State,TEXT("physical_outcome_id"))==A.Receipt) continue;
         if (!Tick(State,TEXT("updated_tick"),Updated,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error)) return false;
-        if (Updated>A.At || (Due>=0 && Due<A.At) || State->HasField(TEXT("physical_resolution_pending"))) continue;
+        if (Updated>A.At || (Due>=0 && Due<A.At) || State->HasField(TEXT("physical_resolution_pending")) ||
+            State->HasField(TEXT("owner_reconsideration_receipt_id"))) continue;
         if (const auto Previous=Id(State,TEXT("physical_outcome_id")); Previous.IsValid())
         {
             bool Later=false;

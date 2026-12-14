@@ -72,9 +72,17 @@ private:
     TMap<FOGEntityId,FOGEntityId> FrontLocations;
     FOGMilitaryOperationReview Reviewed;
     FOGMilitaryOperationRequest ReviewedRequest;
+    FOGMilitaryWaitReview Waiting;
+    TMap<FString,FOGEntityId> VisibleDelays;
+    FOGEntityId HistoryWar;
+    FOGIssuedOrderCursor HistoryFrom;
+    TMap<FString,FOGIssuedOrderCursor> HistoryActions;
     FString Feedback;
     bool bBusy=false;
     void ClearReview();
+    void ShowCommandHistory(IOGWorldStore& Store,int64 At);
+    void ShowWaitingOrder(IOGWorldStore& Store);
+    void AskAgain(UOGGameCoreSubsystem& Core,UOGGate12RulerSessionSubsystem& Session,IOGWorldStore& Store);
     bool Resolve(UOGGameCoreSubsystem*& Core,UOGGate12RulerSessionSubsystem*& Session,IOGWorldStore*& Store,FString& Error) const;
     bool ReadChoices(UOGGate12RulerSessionSubsystem& Session,IOGWorldStore& Store,int64 Tick,FString& Error);
     bool ReadRequest(FOGMilitaryOperationRequest& Out) const;

@@ -504,6 +504,30 @@ public:
         const FOGEntityId&, bool&, FOGWarOrderRecord&, FString&) const = 0;
     virtual bool ListWarOrders(
         const FOGEntityId&, TArray<FOGWarOrderRecord>&, FString&) const = 0;
+    /** History only. Never feed an abbreviated row into adjudication. */
+    virtual bool ListIssuedWarOrdersPage(const FOGEntityId& War,const FOGEntityId& Issuer,int64 At,
+        const FOGIssuedOrderCursor& From,int32 Limit,FOGIssuedOrderPage& Out,FString& Error) const
+    {
+        Out={}; Error.Reset();
+        if (!War.IsValid() || !Issuer.IsValid() || At<0 || Limit<=0 ||
+            (From.bTowardNewer && !From.OrderId.IsValid()))
+        { Error=TEXT("Command history needs a current campaign, issuer and valid page."); return false; }
+        TArray<FOGWarOrderRecord> All;
+        if (!ListWarOrders(War,All,Error)) return false;
+        All.Sort([&](const auto& A,const auto& B)
+        {
+            if (A.IssuedWorldTick!=B.IssuedWorldTick)
+                return From.bTowardNewer ? A.IssuedWorldTick<B.IssuedWorldTick : A.IssuedWorldTick>B.IssuedWorldTick;
+            return From.bTowardNewer ? A.OrderId.ToString()>B.OrderId.ToString() : A.OrderId.ToString()<B.OrderId.ToString();
+        });
+        for (const auto& Row:All)
+        {
+            if (Row.WarId!=War || Row.IssuerEntityId!=Issuer || Row.IssuedWorldTick>At || !From.Accepts(Row)) continue;
+            if (Out.Rows.Num()==Limit) { Out.Finish(From,true); return true; }
+            Out.Rows.Add({Row.OrderId,Row.IntentId,Row.OutcomeState,Row.IssuedWorldTick});
+        }
+        Out.Finish(From,false); return true;
+    }
     virtual bool UpsertWarParticipantHistory(
         const FOGWarParticipantHistoryRecord&, FString&) = 0;
     virtual bool ListWarParticipantHistory(

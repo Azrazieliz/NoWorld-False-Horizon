@@ -216,6 +216,7 @@ bool Deadline(IOGWorldStore& Store,const FOGEntityId& Location,int64 Start,int64
     bool bLocal,int64& Out,FString& Error);
 bool ReadArmies(IOGWorldStore& Store,const TArray<FOGEntityId>& Ids,
     TArray<FOGArmyRecord>& Out,FString& Error);
+bool ForcesOnWarSides(const FOGWarRecord& War,const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing);
 bool ReadCapabilities(IOGWorldStore& Store,const TArray<FOGArmyRecord>& Armies,
     const TArray<FOGMilitaryNamedContribution>& Named,const FOGStrategicRuleContext& Context,
     FName Aggregation,TMap<FOGContentId,FOGLargeNumber>& Out,FString& Error);

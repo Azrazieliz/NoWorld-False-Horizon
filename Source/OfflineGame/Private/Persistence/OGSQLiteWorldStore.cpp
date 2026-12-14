@@ -1073,6 +1073,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
         !EnsureExplorationContactIndexes(OutError) ||
         !EnsureConstructionWorkIndexes(OutError) ||
         !EnsureMerchantStockIndexes(OutError) ||
+        !EnsureIssuedOrderIndexes(OutError) ||
         !EnsureSettlementProgramIndex(OutError))
     {
         Close();
