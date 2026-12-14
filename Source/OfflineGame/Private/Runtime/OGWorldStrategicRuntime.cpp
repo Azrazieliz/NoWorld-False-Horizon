@@ -529,16 +529,21 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         }
         return ObserveTyped(TEXT("territory_claim"),ClaimId,bOutstanding?Claim.ReclaimDeadlineWorldTick:INDEX_NONE);
     })) return false;
-    TArray<FOGEntityId> CoreRuntimes;
-    if (!Store.ListEntityIdsByKind(TEXT("domain_core_runtime"),CoreRuntimes,Error)) return false;
-    for (const auto& RuntimeId:CoreRuntimes)
+    if (!VisitTyped(TEXT("domain_core_runtime"),[&](const FOGEntityId& RuntimeId)
     {
         TSharedPtr<FJsonObject> State; if (!Entity(Store,RuntimeId,TEXT("domain_core_runtime"),State,Error)) return false;
-        const auto CoreId=Id(State,TEXT("core_id")); if (!CoreId.IsValid()) continue;
-        TOptional<int64> Due; bool Found=false; FOGDomainCoreRecord Core;
-        if (!Store.TryReadDomainCore(CoreId,Found,Core,Error) || !Found || !FOGDomainCoreService(Store).NextAdvanceDeadline(CoreId,Tick,Due,Error)) return false;
-        if (Due.IsSet() && !Enqueue(TEXT("domain_advance"),CoreId,Core.ControllerRulerId,Due.GetValue(),State)) return false;
-    }
+        const auto CoreId=Id(State,TEXT("core_id"));
+        if (!CoreId.IsValid()) return ObserveTyped(TEXT("domain_core_runtime"),RuntimeId,INDEX_NONE);
+        TOptional<int64> Due; bool bOutstanding=false; FOGDomainDeadlineObservation Read;
+        if (!FOGDomainCoreService(Store).NextAdvanceDeadline(CoreId,Tick,Due,Error,&Read)) return false;
+        if (Due.IsSet() && !Enqueue(TEXT("domain_advance"),CoreId,Read.ControllerId,Due.GetValue(),State,&bOutstanding)) return false;
+        int64 Wake=Read.RevisitWorldTick;
+        if (bOutstanding && (Wake<0 || Due.GetValue()<Wake)) Wake=Due.GetValue();
+        // A nonstandard legacy alias may not be the edited runtime row.
+        // Preserve the full re-join on every boundary in that case.
+        if (RuntimeId!=Read.RuntimeId) Wake=0;
+        return Store.ObserveStrategicWake(TEXT("domain_core_runtime"),RuntimeId,Wake,Due.IsSet(),Error,CoreId,Read.TerritoryId);
+    })) return false;
     // The historical barrier intentionally postpones order admission, not
     // enrollment. On the first pass there was no trigger at the time those
     // orders were written. Keep the keys for the next eligible boundary

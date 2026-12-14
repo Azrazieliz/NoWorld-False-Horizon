@@ -479,7 +479,8 @@ public:
 private:
     virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool&,FString&) override;
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
-    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&) override;
+    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&,
+        const FOGEntityId&,const FOGEntityId&) override;
     bool RetireStrategicDiscovery(FString&) const;
     virtual bool UpsertDispatchObjective(
         const FOGDispatchObjectiveRecord&, FString&) override;

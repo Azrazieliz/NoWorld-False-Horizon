@@ -10,7 +10,7 @@ constexpr const TCHAR* Kinds[]={
     TEXT("military_operation"),TEXT("logistics_shipment"),TEXT("production_facility"),TEXT("dispatch"),
     TEXT("individual_autonomy"),TEXT("individual_transition"),TEXT("knowledge_runtime"),TEXT("knowledge_belief"),
     TEXT("knowledge_transmission"),TEXT("exploration_operation"),TEXT("ecology_recovery"),TEXT("ruler_gacha_clock"),
-    TEXT("project"),TEXT("territory_claim"),TEXT("war_order")
+    TEXT("project"),TEXT("territory_claim"),TEXT("war_order"),TEXT("domain_core_runtime")
 };
 bool Tracked(FName Kind)
 {
@@ -45,6 +45,17 @@ constexpr FTypedSubject Subjects[]={
     {TEXT("territory_claims"),TEXT("claim_entity_id"),TEXT("territory_claim"),true},
     {TEXT("war_orders"),TEXT("order_entity_id"),TEXT("war_order"),true},
     {TEXT("civilization_state"),TEXT("civilization_entity_id"),TEXT("civilization_state"),false}
+};
+struct FDomainDependency
+{
+    const TCHAR* Table;
+    const TCHAR* Key;
+    const TCHAR* Reference;
+};
+constexpr FDomainDependency DomainDependencies[]={
+    {TEXT("domain_cores"),TEXT("core_entity_id"),TEXT("core_ref")},
+    {TEXT("territories"),TEXT("territory_entity_id"),TEXT("territory_ref")},
+    {TEXT("territory_domain_state"),TEXT("territory_entity_id"),TEXT("territory_ref")}
 };
 constexpr const TCHAR* Reproject=TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0;");
 constexpr const TCHAR* Rebuild=TEXT("UPDATE nw_wake_epoch SET invalidation=2 WHERE invalidation<2;");
@@ -89,10 +100,12 @@ FString Installation()
 {
     FString Sql=
         TEXT("CREATE TEMP TABLE nw_wake(kind TEXT COLLATE NOCASE NOT NULL,subject TEXT NOT NULL,dirty INTEGER NOT NULL,")
-        TEXT("wake INTEGER NOT NULL,local_time INTEGER NOT NULL,PRIMARY KEY(kind,subject)) WITHOUT ROWID;")
+        TEXT("wake INTEGER NOT NULL,local_time INTEGER NOT NULL,core_ref TEXT,territory_ref TEXT,PRIMARY KEY(kind,subject)) WITHOUT ROWID;")
         TEXT("CREATE INDEX temp.nw_ready ON nw_wake(kind,subject) WHERE dirty=1;")
         TEXT("CREATE INDEX temp.nw_observation ON nw_wake(wake) WHERE dirty=0 AND wake>=0;")
         TEXT("CREATE INDEX temp.nw_local ON nw_wake(kind,subject) WHERE dirty=0 AND local_time=1;")
+        TEXT("CREATE INDEX temp.nw_by_core ON nw_wake(core_ref) WHERE dirty=0 AND core_ref IS NOT NULL;")
+        TEXT("CREATE INDEX temp.nw_by_territory ON nw_wake(territory_ref) WHERE dirty=0 AND territory_ref IS NOT NULL;")
         TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,")
         TEXT("invalidation INTEGER NOT NULL,observed INTEGER NOT NULL);")
         TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2,-1);");
@@ -112,6 +125,24 @@ FString Installation()
             TEXT("WHEN OLD.%s IS NOT NEW.%s BEGIN %s END;"),Subject.Table,Subject.Key,Subject.Table,Subject.Key,Subject.Key,Rebuild);
         Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_typed_%s_remove AFTER DELETE ON main.%s BEGIN %s END;"),
             Subject.Table,Subject.Table,Rebuild);
+    }
+    // A Core can change controller or move, and a Territory can lose one
+    // heart and acquire another while older Cores survive in its history.
+    // Follow every actual dependency, not just the current active heart.
+    for (const auto& Dependency:DomainDependencies)
+    {
+        const auto Invalidate=[&](const TCHAR* Row)
+        {
+            return FString::Printf(TEXT("UPDATE nw_wake SET dirty=1 WHERE dirty=0 AND %s IS NOT NULL AND %s=%s.%s;"),
+                Dependency.Reference,Dependency.Reference,Row,Dependency.Key);
+        };
+        const FString Prior=Invalidate(TEXT("OLD")),Current=Invalidate(TEXT("NEW"));
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_domain_%s_insert AFTER INSERT ON main.%s BEGIN %s END;"),
+            Dependency.Table,Dependency.Table,*Current);
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_domain_%s_update AFTER UPDATE ON main.%s BEGIN %s %s END;"),
+            Dependency.Table,Dependency.Table,*Prior,*Current);
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_domain_%s_remove AFTER DELETE ON main.%s BEGIN %s END;"),
+            Dependency.Table,Dependency.Table,*Prior);
     }
     FString Condition=TEXT("NEW.kind COLLATE NOCASE IN (");
     for (int32 I=0;I<static_cast<int32>(UE_ARRAY_COUNT(Kinds));++I)
@@ -141,6 +172,9 @@ bool FOGSQLiteWorldStore::RetireStrategicDiscovery(FString& Error) const
     for (const auto& Subject:OGStrategicDiscovery::Subjects)
         for (const TCHAR* Suffix:{TEXT("INSERT"),TEXT("UPDATE"),TEXT("rekey"),TEXT("remove")})
             Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_typed_%s_%s;"),Subject.Table,Suffix);
+    for (const auto& Dependency:OGStrategicDiscovery::DomainDependencies)
+        for (const TCHAR* Suffix:{TEXT("insert"),TEXT("update"),TEXT("remove")})
+            Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_domain_%s_%s;"),Dependency.Table,Suffix);
     Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
     return ExecuteSql(Sql,Error);
 }
@@ -246,22 +280,28 @@ bool FOGSQLiteWorldStore::ListStrategicChangesPage(FName Kind,const FOGEntityId&
     return true;
 }
 
-bool FOGSQLiteWorldStore::ObserveStrategicWake(FName Kind,const FOGEntityId& Subject,int64 Wake,bool bLocal,FString& Error)
+bool FOGSQLiteWorldStore::ObserveStrategicWake(FName Kind,const FOGEntityId& Subject,int64 Wake,bool bLocal,FString& Error,
+    const FOGEntityId& CoreId,const FOGEntityId& TerritoryId)
 {
     if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) ||
         !Subject.IsValid() || Kind.IsNone() || Wake<INDEX_NONE)
     { Error=TEXT("Lifecycle read acknowledgement lost its subject or transaction."); return false; }
     if (!OGStrategicDiscovery::Tracked(Kind)) return true;
-    const bool Retain=Wake>=0 || bLocal;
+    if (CoreId.IsValid()!=TerritoryId.IsValid() || (CoreId.IsValid() && Kind!=TEXT("domain_core_runtime")))
+    { Error=TEXT("A Core observation requires its exact Territory and lifecycle."); return false; }
+    const bool Retain=Wake>=0 || bLocal || CoreId.IsValid();
     const char* Sql=Retain
-        ? "INSERT INTO temp.nw_wake(kind,subject,dirty,wake,local_time) VALUES(?1,?2,0,?3,?4) "
-          "ON CONFLICT(kind,subject) DO UPDATE SET dirty=0,wake=excluded.wake,local_time=excluded.local_time;"
+        ? "INSERT INTO temp.nw_wake(kind,subject,dirty,wake,local_time,core_ref,territory_ref) VALUES(?1,?2,0,?3,?4,?5,?6) "
+          "ON CONFLICT(kind,subject) DO UPDATE SET dirty=0,wake=excluded.wake,local_time=excluded.local_time,"
+          "core_ref=excluded.core_ref,territory_ref=excluded.territory_ref;"
         : "DELETE FROM temp.nw_wake WHERE kind=?1 AND subject=?2;";
     sqlite3_stmt* Statement=nullptr;
     if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
     { Error=LastError(TEXT("Prepare lifecycle read acknowledgement")); return false; }
     const bool Written=OGStrategicDiscovery::Bind(Statement,1,Kind.ToString()) && OGStrategicDiscovery::Bind(Statement,2,Subject.ToString()) &&
         (!Retain || (sqlite3_bind_int64(Statement,3,Wake)==SQLITE_OK && sqlite3_bind_int(Statement,4,bLocal?1:0)==SQLITE_OK)) &&
+        (!CoreId.IsValid() || (OGStrategicDiscovery::Bind(Statement,5,CoreId.ToString()) &&
+            OGStrategicDiscovery::Bind(Statement,6,TerritoryId.ToString()))) &&
         sqlite3_step(Statement)==SQLITE_DONE;
     sqlite3_finalize(Statement);
     if (!Written) { Error=LastError(TEXT("Record lifecycle read acknowledgement")); return false; }

@@ -9,6 +9,16 @@ class FOGOptionalPackageHost;
 struct FOGDomainConceptConstructionRequest;
 struct FOGStrategicRuleContext;
 
+/** References observed while resolving the current Core's next deadline.
+ * RevisitWorldTick only makes a fresh read necessary; it grants no operation. */
+struct FOGDomainDeadlineObservation
+{
+    FOGEntityId RuntimeId;
+    FOGEntityId TerritoryId;
+    FOGEntityId ControllerId;
+    int64 RevisitWorldTick=INDEX_NONE;
+};
+
 /**
  * Domain Core / Territory-heart authority.
  *
@@ -59,7 +69,7 @@ public:
      * behavior outside the authoritative Director consequence budget. */
     bool RefreshOperationalState(const FOGEntityId& CoreId,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
     bool NextAdvanceDeadline(const FOGEntityId& CoreId,int64 WorldTick,
-        TOptional<int64>& OutDeadline,FString& OutError) const;
+        TOptional<int64>& OutDeadline,FString& OutError,FOGDomainDeadlineObservation* Observation=nullptr) const;
     bool ReadAvailablePowers(const FOGEntityId& CoreId,const FOGEntityId& LocationId,
         int64 WorldTick,FOGDomainPowerProjection& Out,FString& OutError,FOGOptionalPackageHost* Host=nullptr) const;
     static bool AdvanceAll(IOGWorldStore& Store,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);

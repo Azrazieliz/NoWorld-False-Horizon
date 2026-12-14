@@ -53,14 +53,21 @@ bool ElapsedCoreDeadline(IOGWorldStore& Store,const FOGTerritoryRecord& Territor
 
 bool NextHeartRuinEvaluation(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,
     const UOGDomainProfileDefinition& Profile,const TSharedPtr<FJsonObject>& Runtime,int64 Tick,
-    TOptional<int64>& Out,FString& Error)
+    TOptional<int64>& Out,FString& Error,FOGDomainDeadlineObservation* Observation=nullptr)
 {
     Out.Reset();
     if (Profile.HeartRuinEligibilityJson.IsEmpty()) return true;
     bool Found=false; FOGTerritoryDomainStateRecord Domain;
     if (!Store.TryReadTerritoryDomainState(Territory.TerritoryId,Found,Domain,Error)) return false;
     if (!Found || Domain.ActiveCoreId.IsValid() || !Domain.bHasHeartLostWorldTick ||
-        Domain.DomainState==TEXT("ruined") || Domain.DomainState==TEXT("reconstituting") || Domain.HeartLostWorldTick>Tick) return true;
+        Domain.DomainState==TEXT("ruined") || Domain.DomainState==TEXT("reconstituting")) return true;
+    if (Domain.HeartLostWorldTick>Tick)
+    {
+        // Historical replay has not yet reached the loss. Do not use the
+        // authored delay or supply a deadline until the loss can be observed.
+        if (Observation) Observation->RevisitWorldTick=Domain.HeartLostWorldTick;
+        return true;
+    }
     int64 LastWorld=Domain.HeartLostWorldTick;
     if (!Integer(Runtime,TEXT("heart_ruin_last_world_tick"),LastWorld,LastWorld)) return false;
     LastWorld=FMath::Max(LastWorld,Domain.HeartLostWorldTick);
@@ -883,11 +890,18 @@ bool FOGDomainCoreService::AdvanceCore(const FOGEntityId& CoreId,int64 WorldTick
 }
 
 bool FOGDomainCoreService::NextAdvanceDeadline(const FOGEntityId& CoreId,int64 WorldTick,
-    TOptional<int64>& OutDeadline,FString& OutError) const
+    TOptional<int64>& OutDeadline,FString& OutError,FOGDomainDeadlineObservation* Observation) const
 {
+    if (Observation) *Observation={};
     OutDeadline.Reset(); FOGDomainCoreRecord Core; FOGTerritoryRecord Territory; TSharedPtr<FJsonObject> Runtime; UOGDomainProfileDefinition* Profile=nullptr;
     if (!ReadCore(Store,CoreId,WorldTick,Core,Territory,Runtime,Profile,OutError)) return false;
-    if (!NextHeartRuinEvaluation(Store,Territory,*Profile,Runtime,WorldTick,OutDeadline,OutError)) return false;
+    if (Observation)
+    {
+        Observation->RuntimeId=CoreRuntimeId(CoreId);
+        Observation->TerritoryId=Territory.TerritoryId;
+        Observation->ControllerId=Core.ControllerRulerId;
+    }
+    if (!NextHeartRuinEvaluation(Store,Territory,*Profile,Runtime,WorldTick,OutDeadline,OutError,Observation)) return false;
     if (Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed) return true;
     for (const auto& Op:Profile->Operations)
     {

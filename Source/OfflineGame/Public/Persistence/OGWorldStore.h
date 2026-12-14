@@ -850,7 +850,8 @@ private:
     { bIncremental=false; return true; }
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString& Error) const
     { Error=TEXT("This World store has no transactional lifecycle invalidation index."); return false; }
-    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&) { return true; }
+    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&,
+        const FOGEntityId& = FOGEntityId(),const FOGEntityId& = FOGEntityId()) { return true; }
 
     // Dispatch creation admits the ordered mandatory objectives and hard
     // constraints, not a later generic strategic mutation.
