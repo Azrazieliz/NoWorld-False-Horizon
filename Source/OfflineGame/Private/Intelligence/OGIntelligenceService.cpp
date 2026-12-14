@@ -1158,7 +1158,8 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Intelligence observation requires canonical transaction ownership."); return false; }
     // Combat development alone consumes this sealed participant ledger.
     // Actual public actions and personally grounded results remain distinct.
-    if (Event.EventType==TEXT("combat.personal_experience")) return true;
+    // Withdrawal diagnostics are for the dispatch owner, not an authoring cause.
+    if (Event.EventType==TEXT("combat.personal_experience") || Event.EventType==TEXT("dispatch.withdrawal_started")) return true;
     const auto Job=Stable(TEXT("noworld:intelligence:job:")+D.DefinitionId.ToString()+TEXT(":")+Perspective.ToString()+TEXT(":")+Event.EventId.ToString());
     bool Found=false; FObject State;
     if (!Read(Store,Job,TEXT("intelligence_job"),State,Error,&Found)) return false;

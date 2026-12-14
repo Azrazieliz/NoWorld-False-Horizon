@@ -16,9 +16,15 @@ bool Is(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,const FOGEntityId
 }
 FOGEntityId PerceivedSource(const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Visible)
 {
-    if (Event.EventType!=OGNarrative::NarrativeReceiptType) return Event.PrimaryEntity;
+    const auto Type=Event.EventType;
+    bool Personal=false;
+    const bool Crossing=(Type==TEXT("world.exploration_started") || Type==TEXT("world.exploration_resolved") ||
+        Type==TEXT("world.exploration_native_handoff") || Type==TEXT("world.exploration_blocked")) && Visible &&
+        Visible->TryGetBoolField(TEXT("personal_traversal"),Personal) && Personal;
+    if (!Crossing && Type!=OGNarrative::NarrativeReceiptType) return Event.PrimaryEntity;
     FString Text; FGuid Id;
-    if (!Visible || !Visible->TryGetStringField(TEXT("counterpart_id"),Text) || !FGuid::Parse(Text,Id)) return {};
+    if (!Visible || !Visible->TryGetStringField(Crossing?TEXT("actor_id"):TEXT("counterpart_id"),Text) ||
+        !FGuid::Parse(Text,Id)) return {};
     return FOGEntityId(Id);
 }
 
@@ -46,6 +52,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     // action or a witnessed disclosure has its own receipt below.
     if (Type.ToString().StartsWith(TEXT("intelligence.")) ||
         Type==TEXT("combat.personal_experience") || Type==TEXT("individual.objectives_admitted") ||
+        Type==TEXT("dispatch.withdrawal_started") ||
         Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed") ||
         Type==TEXT("world.settlement_site_built") || Type==TEXT("civilization.settlement_admitted") ||
         Type==TEXT("civilization.workforce_changed") || Type==TEXT("ecology.population_changed") ||
@@ -54,6 +61,38 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
         Type==TEXT("narrative.assertion_established") || Type==TEXT("narrative.authored") ||
         Type==TEXT("narrative.mystery_constructed") || Type==TEXT("narrative.presentation.advanced") ||
         Type==TEXT("narrative.authored_choice_selected") || Type==TEXT("narrative.quest_opportunity_observed")) return false;
+    // A journey is made of the traveller's *own* crossings. A dispatch
+    // receipt describes an owner's orders, not an instant briefing of the
+    // entire party or a witness at either endpoint. The party's discoveries,
+    // handoff diagnostics and return status need their own authority.
+    if (((Type==TEXT("dispatch.authored_started") || Type==TEXT("dispatch.gathering_started")) &&
+            Raw->HasField(TEXT("journey_contract"))) ||
+        ((Type==TEXT("dispatch.authored_resolved") || Type==TEXT("dispatch.gathering_resolved")) &&
+            Raw->HasField(TEXT("journey_outcomes"))))
+    {
+        if (!Principal) return false;
+        Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+        for (const TCHAR* Key:{TEXT("journey_contract"),TEXT("journey_outcomes"),TEXT("withdrawal_receipt_id"),
+                TEXT("confirmation_token"),TEXT("objective_evidence_before_launch_at_same_tick")})
+            Visible->RemoveField(Key);
+        return true;
+    }
+    if (Type==TEXT("world.exploration_blocked") ||
+        ((Type==TEXT("world.exploration_started") || Type==TEXT("world.exploration_resolved") ||
+          Type==TEXT("world.exploration_native_handoff")) && Raw->HasField(TEXT("dispatch_id"))))
+    {
+        if (!Is(Raw,TEXT("actor_id"),Observer) || !Event.RelatedEntities.Contains(Observer)) return false;
+        Visible=MakeShared<FJsonObject>();
+        Visible->SetBoolField(TEXT("personal_traversal"),true);
+        for (const TCHAR* Field:{TEXT("actor_id"),TEXT("operation_id"),TEXT("origin_location_id"),TEXT("location_id"),
+                TEXT("state"),TEXT("status"),TEXT("effects_applied"),TEXT("moved_to_destination")})
+            if (const auto* Value=Raw->Values.Find(Field)) Visible->SetField(Field,*Value);
+        bool Moved=false;
+        if (Type==TEXT("world.exploration_resolved") && Raw->TryGetBoolField(TEXT("moved_to_destination"),Moved) && Moved)
+            if (const auto* Destination=Raw->Values.Find(TEXT("destination_location_id")))
+                Visible->SetField(TEXT("destination_location_id"),*Destination);
+        return true;
+    }
     if (Type==OGNarrative::NarrativeReceiptType)
     {
         // Command approval, a discovery shown in the journal and the application
@@ -129,6 +168,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     // Private advancement seals authenticate an internal participant record.
     // They are not another encounter observation or a party address book.
     Visible->RemoveField(TEXT("participant_experience_seals"));
+    Visible->RemoveField(TEXT("personal_traversal")); // assigned only by the actor-addressed branch above
     if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated") ||
         Type==TEXT("individual.revived") || Type==TEXT("individual.state_changed"))
     {

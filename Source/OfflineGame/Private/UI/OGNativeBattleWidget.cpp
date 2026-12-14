@@ -172,11 +172,97 @@ struct FOGVisibleBattleBodies
     }
 };
 }
+// Live rail controls are children of their original UMG panel. Keep only
+// weak references here. A row may refresh its text or gauge in place, but
+// never change the target, choice or ability under a player's held finger.
+struct FOGNativeBattlePanel
+{
+    enum class EKind : uint8 { Action, Target, Readout };
+    struct FRow
+    {
+        EKind Kind=EKind::Action;
+        TWeakObjectPtr<UWidget> Root;
+        TWeakObjectPtr<UOGNativeBattleButton> Control,Inspect;
+        TWeakObjectPtr<UTextBlock> Title,Subtitle,Value;
+        TWeakObjectPtr<UProgressBar> Meter;
+        FString Hint;
+        bool bSelected=false;
+        bool bInspect=false;
+        bool bMeter=false;
+        bool bCritical=false;
+
+        static void SetText(UTextBlock& Text,const FString& Copy)
+        {
+            if (!Text.GetText().ToString().Equals(Copy,ESearchCase::CaseSensitive))
+                Text.SetText(FText::FromString(Copy));
+        }
+    };
+    struct FList
+    {
+        TArray<FRow> Rows;
+        int32 Cursor=0;
+        bool bChanged=false;
+
+        void Begin(UPanelWidget& Panel,bool bKeep)
+        {
+            Cursor=0;
+            bChanged=!bKeep || Rows.Num()!=Panel.GetChildrenCount();
+            if (bChanged) { Rows.Reset(); Panel.ClearChildren(); }
+        }
+        FRow* Match(UPanelWidget& Panel,EKind Kind)
+        {
+            if (!Rows.IsValidIndex(Cursor)) return nullptr;
+            auto& Row=Rows[Cursor];
+            return Row.Kind==Kind && Row.Root.IsValid() && Panel.GetChildAt(Cursor)==Row.Root.Get()?&Row:nullptr;
+        }
+        void Trim(UPanelWidget& Panel)
+        {
+            for (int32 I=Panel.GetChildrenCount()-1;I>=Cursor;--I)
+            {
+                Panel.RemoveChildAt(I); bChanged=true;
+            }
+            if (Rows.Num()>Cursor) Rows.SetNum(Cursor,EAllowShrinking::No);
+        }
+        FRow& Append(UPanelWidget& Panel,EKind Kind)
+        {
+            // A structural change replaces only the affected suffix.
+            Trim(Panel);
+            bChanged=true;
+            ++Cursor;
+            auto& Row=Rows.AddDefaulted_GetRef();
+            Row.Kind=Kind;
+            return Row;
+        }
+    };
+    FList Cards,Actions;
+    FOGEntityId Battle,Subject;
+    FOGContentId Version;
+    int64 Revision=-1;
+    FIntPoint Extent=FIntPoint::ZeroValue;
+    bool bUpdating=false,bWorld=false,bDetails=false,bMirror=false;
+    void Begin(UPanelWidget& Targets,UPanelWidget& Commands,const FOGEntityId& BattleId,
+        const FOGCombatUnitState& Source,int64 KitRevision,FIntPoint Size,bool bRealTime,bool bReading,bool bLeft)
+    {
+        const bool bKeep=Battle==BattleId && Subject==Source.UnitEntityId && Version==Source.SkillSet.CurrentForm &&
+            Revision==KitRevision && Size==Extent && bRealTime==bWorld && bReading==bDetails && bLeft==bMirror;
+        Battle=BattleId; Subject=Source.UnitEntityId; Version=Source.SkillSet.CurrentForm;
+        Extent=Size; Revision=KitRevision; bWorld=bRealTime; bDetails=bReading; bMirror=bLeft;
+        Cards.Begin(Targets,bKeep); Actions.Begin(Commands,bKeep);
+        bUpdating=true;
+    }
+    void Finish(UPanelWidget& Targets,UPanelWidget& Commands)
+    {
+        Cards.Trim(Targets); Actions.Trim(Commands);
+        bUpdating=false;
+    }
+};
+
 void UOGNativeBattleButton::Invoke() { if (Screen && GetIsEnabled()) Screen->ActivatePresented(*this); }
 bool UOGNativeBattleWidget::IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const { return Character.Get()==InCharacter; }
 void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacter)
 {
     if (Character.Get()==InCharacter) return;
+    LiveRail.Reset();
     CloseAbilityDetails(false);
     CloseTurnInspection();
     bShowingRulerCommands = false;
@@ -257,6 +343,7 @@ void UOGNativeBattleWidget::NativeConstruct()
 }
 void UOGNativeBattleWidget::NativeDestruct()
 {
+    LiveRail.Reset();
     CloseAbilityDetails(false);
     CloseTurnInspection();
     bEditingTactics=false; ResetTacticsEditor();
@@ -286,6 +373,8 @@ void UOGNativeBattleWidget::StampButton(UOGNativeBattleButton& Button)
     if (!Battle) return;
     const auto& State=Battle->GetState();
     Button.PresentedBattle=State.BattleId;
+    Button.PresentedKitRevision=Battle->GetNativeAbilityRevision();
+    Button.PresentedVersion=RenderedVersion;
     Button.PresentedExecutionMode=static_cast<uint8>(State.ExecutionMode);
     Button.PresentedStatus=static_cast<uint8>(State.Status);
     if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
@@ -310,8 +399,31 @@ void UOGNativeBattleWidget::StampButton(UOGNativeBattleButton& Button)
 }
 
 UOGNativeBattleButton* UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,const FString& Hint,
-    FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width)
+    FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width,const FOGNativeBattleCommand* Ability)
 {
+    FOGNativeBattlePanel::FRow* Row=nullptr;
+    if (LiveRail && LiveRail->bUpdating && Parent==Commands.Get())
+    {
+        auto& Items=LiveRail->Actions;
+        auto* Existing=Items.Match(*Parent,FOGNativeBattlePanel::EKind::Action);
+        auto* Prior=Existing?Existing->Control.Get():nullptr;
+        if (Prior && !Prior->IsPressed() && Prior->Command==Command && Prior->TargetIndex==TargetIndex &&
+            Prior->GetIsEnabled()==Enabled && Existing->bSelected==Selected && Existing->Title.IsValid() &&
+            (Ability?(Prior->PresentedSkill==Ability->SkillId && Prior->PresentedBranch==Ability->Branch &&
+                Prior->PresentedMode==Ability->Mode && Prior->PresentedSelection==ReadSelection()):!Prior->PresentedSkill.IsValid()))
+        {
+            ++Items.Cursor;
+            StampButton(*Prior);
+            Existing->SetText(*Existing->Title.Get(),Label);
+            if (!Existing->Hint.Equals(Hint,ESearchCase::CaseSensitive))
+            {
+                Existing->Hint=Hint;
+                Prior->SetToolTipText(FText::FromString(Hint));
+            }
+            return Prior;
+        }
+        Row=&Items.Append(*Parent,FOGNativeBattlePanel::EKind::Action);
+    }
     auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
     Bounds->SetWidthOverride(Width); Bounds->SetMinDesiredHeight(56);
     Parent->AddChild(Bounds);
@@ -331,6 +443,11 @@ UOGNativeBattleButton* UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,con
     Text->SetColorAndOpacity(Selected?Gold:Enabled?Pale:FLinearColor(.49f,.47f,.53f,1));
     if (auto* NativeButtonSlot=Cast<UButtonSlot>(Button->AddChild(Text)))
     { NativeButtonSlot->SetPadding(FMargin(12,10)); NativeButtonSlot->SetVerticalAlignment(VAlign_Center); }
+    if (Row)
+    {
+        Row->Root=Bounds; Row->Control=Button; Row->Title=Text;
+        Row->Hint=Hint; Row->bSelected=Selected;
+    }
     return Button;
 }
 FString UOGNativeBattleWidget::CombatFailure(const FString& Diagnostic) const
@@ -493,9 +610,43 @@ void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
         Actions(bMirror?Edge:W-Edge-Rail,H-Edge-CommandsH,Rail,CommandsH);
     }
 }
-void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
+void UOGNativeBattleWidget::AddTargetCard(const FOGEntityId& UnitId,const FString& Name,const FString& Context,const FString& Vitality,
     int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,const FString& StatusLabel)
 {
+    FOGNativeBattlePanel::FRow* Row=nullptr;
+    if (LiveRail && LiveRail->bUpdating)
+    {
+        auto& Items=LiveRail->Cards;
+        auto* Existing=Items.Match(*Targets,FOGNativeBattlePanel::EKind::Target);
+        auto* Prior=Existing?Existing->Control.Get():nullptr;
+        auto* Inspect=Existing?Existing->Inspect.Get():nullptr;
+        auto* Status=Inspect && Inspect->GetChildrenCount()==1?Cast<UTextBlock>(Inspect->GetChildAt(0)):nullptr;
+        const bool bCritical=KnownHealth.IsSet() && KnownHealth.GetValue()<=.25f;
+        if (Prior && !Prior->IsPressed() && Prior->PresentedTarget==UnitId && Prior->TargetIndex==Index &&
+            Prior->Command==Action && Prior->GetIsEnabled()==Enabled && Existing->bSelected==Selected &&
+            Existing->Title.IsValid() && Existing->Subtitle.IsValid() && Existing->Value.IsValid() &&
+            Existing->bMeter==KnownHealth.IsSet() && Existing->bCritical==bCritical &&
+            (!KnownHealth.IsSet() || Existing->Meter.IsValid()) && Existing->bInspect==(!StatusLabel.IsEmpty()) &&
+            (StatusLabel.IsEmpty() || (Status && !Inspect->IsPressed() && Inspect->PresentedTarget==UnitId)))
+        {
+            ++Items.Cursor;
+            StampButton(*Prior);
+            Existing->SetText(*Existing->Title.Get(),Name);
+            Existing->SetText(*Existing->Subtitle.Get(),Context);
+            Existing->SetText(*Existing->Value.Get(),Vitality);
+            if (KnownHealth.IsSet()) Existing->Meter->SetPercent(KnownHealth.GetValue());
+            if (Inspect && Status)
+            {
+                StampButton(*Inspect);
+                Existing->SetText(*Status,StatusLabel);
+            }
+            return;
+        }
+        Row=&Items.Append(*Targets,FOGNativeBattlePanel::EKind::Target);
+        Row->bSelected=Selected;
+        Row->bCritical=bCritical; Row->bMeter=KnownHealth.IsSet();
+        Row->bInspect=!StatusLabel.IsEmpty();
+    }
     auto* Group=WidgetTree->ConstructWidget<UHorizontalBox>();
     Targets->AddChild(Group);
     const float DetailWidth=StatusLabel.IsEmpty()?0.f:FMath::Min(118.f,TargetContentWidth*.365f);
@@ -515,12 +666,20 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
         Label->SetFont(BattleFont(Size)); Label->SetAutoWrapText(true); Label->SetColorAndOpacity(Color);
         Label->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
         Column->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,1));
+        return Label;
     };
-    Text(Name,17,Selected?Gold:Pale); Text(Context,13,Selected?Gold:FLinearColor(.68f,.67f,.72f,1));
-    Text(Vitality,14,Pale);
+    auto* Title=Text(Name,17,Selected?Gold:Pale);
+    auto* Subtitle=Text(Context,13,Selected?Gold:FLinearColor(.68f,.67f,.72f,1));
+    auto* Value=Text(Vitality,14,Pale);
+    if (Row)
+    {
+        Row->Root=Group; Row->Control=Button;
+        Row->Title=Title; Row->Subtitle=Subtitle; Row->Value=Value;
+    }
     if (KnownHealth.IsSet())
     {
         auto* Meter=WidgetTree->ConstructWidget<UProgressBar>(); Meter->SetPercent(KnownHealth.GetValue());
+        if (Row) Row->Meter=Meter;
         Meter->SetFillColorAndOpacity(KnownHealth.GetValue()<=.25f?FLinearColor(.82f,.25f,.30f,1):FLinearColor(.28f,.72f,.60f,1));
         Meter->SetVisibility(ESlateVisibility::HitTestInvisible);
         auto* Line=WidgetTree->ConstructWidget<USizeBox>(); Line->SetHeightOverride(4); Line->AddChild(Meter);
@@ -531,8 +690,11 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
     // Inspection is independent of targeting, even on an opponent turn. Never
     // use a long press or route it through the selection / command handlers.
     if (!StatusLabel.IsEmpty())
-        AddButton(Group,StatusLabel,TEXT("View known effects without changing targets."),
+    {
+        auto* Inspect=AddButton(Group,StatusLabel,TEXT("View known effects without changing targets."),
             TEXT("observe_target"),Index,true,false,DetailWidth);
+        if (Row) Row->Inspect=Inspect;
+    }
 }
 bool UOGNativeBattleWidget::CloseAbilityDetails(bool bRestoreScroll)
 {
@@ -546,19 +708,43 @@ bool UOGNativeBattleWidget::CloseAbilityDetails(bool bRestoreScroll)
 void UOGNativeBattleWidget::AddAbilityReadout(const FString& Title,const FString& Facts,
     const FString& State,float Width)
 {
+    FOGNativeBattlePanel::FRow* Row=nullptr;
+    if (LiveRail && LiveRail->bUpdating)
+    {
+        auto& Items=LiveRail->Actions;
+        auto* Existing=Items.Match(*Commands,FOGNativeBattlePanel::EKind::Readout);
+        if (Existing && Existing->Title.IsValid() && Existing->Subtitle.IsValid() && Existing->Value.IsValid())
+        {
+            ++Items.Cursor;
+            Existing->SetText(*Existing->Title.Get(),Title);
+            Existing->SetText(*Existing->Subtitle.Get(),Facts);
+            Existing->SetText(*Existing->Value.Get(),State);
+            Existing->Subtitle->SetVisibility(Facts.IsEmpty()?ESlateVisibility::Collapsed:ESlateVisibility::HitTestInvisible);
+            Existing->Value->SetVisibility(State.IsEmpty()?ESlateVisibility::Collapsed:ESlateVisibility::HitTestInvisible);
+            return;
+        }
+        Row=&Items.Append(*Commands,FOGNativeBattlePanel::EKind::Readout);
+    }
     auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
     const auto Line=[&](const FString& Value,int32 Size,const FLinearColor& Color)
     {
-        if (Value.IsEmpty()) return;
         auto* Label=WidgetTree->ConstructWidget<UTextBlock>();
+        Label->SetVisibility(Value.IsEmpty()?ESlateVisibility::Collapsed:ESlateVisibility::HitTestInvisible);
         Label->SetText(FText::FromString(Value)); Label->SetFont(BattleFont(Size));
         Label->SetColorAndOpacity(Color); Label->SetAutoWrapText(true);
         Label->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
         Label->SetWrapTextAt(FMath::Max(1.f,Width-24.f));
         Column->AddChildToVerticalBox(Label)->SetPadding(FMargin(10.f,4.f));
+        return Label;
     };
-    Line(Title,17,Gold); Line(Facts,15,Pale); Line(State,14,FLinearColor(.80f,.77f,.86f,1));
+    auto* TitleText=Line(Title,17,Gold);
+    auto* FactText=Line(Facts,15,Pale);
+    auto* StateText=Line(State,14,FLinearColor(.80f,.77f,.86f,1));
     auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
+    if (Row)
+    {
+        Row->Root=Bounds; Row->Title=TitleText; Row->Subtitle=FactText; Row->Value=StateText;
+    }
     Bounds->SetWidthOverride(Width); Bounds->SetVisibility(ESlateVisibility::HitTestInvisible);
     Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Column,EOGNativeSurface::Panel));
     Commands->AddChild(Bounds);
@@ -567,7 +753,8 @@ void UOGNativeBattleWidget::AddAbilityReadout(const FString& Title,const FString
 void UOGNativeBattleWidget::Refresh()
 {
     const FString ThemeSignatureBefore=Signature;
-    ON_SCOPE_EXIT { if (Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
+    bool bNeedsTreeRefresh=true;
+    ON_SCOPE_EXIT { if (bNeedsTreeRefresh && Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Heading) return;
     const FText PreviousFeedback=Feedback->GetText();
@@ -597,7 +784,7 @@ void UOGNativeBattleWidget::Refresh()
     if (bEditingTactics && (State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
         State.Status!=EOGTurnBattleStatus::Running || (TacticsBattle.IsValid() && TacticsBattle!=State.BattleId)))
     { bEditingTactics=false; ResetTacticsEditor(); Signature.Reset(); }
-    RenderedSource=FOGEntityId();
+    RenderedSource=FOGEntityId(); RenderedVersion=FOGContentId();
     // Choose the visible surface only after resolving the live encounter and its inspector.
     if (RulerCommandBattle != State.BattleId || State.ExecutionMode != EOGCombatExecutionMode::Turn)
     {
@@ -752,7 +939,7 @@ void UOGNativeBattleWidget::Refresh()
     { CloseAbilityDetails(false); SetVisibility(ESlateVisibility::Collapsed); return; }
     if (DetailsBattle.IsValid() && (DetailsUnit!=Controlled || DetailsVersion!=Source->SkillSet.CurrentForm))
         CloseAbilityDetails(false);
-    RenderedSource=Controlled;
+    RenderedSource=Controlled; RenderedVersion=Source->SkillSet.CurrentForm;
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     const UOGTurnContactActionComponent* PendingContact =
         ActualSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
@@ -941,7 +1128,34 @@ void UOGNativeBattleWidget::Refresh()
     if (Core->IsNativeEncounterAwaitingWorldRebind())
         Feedback->SetText(FText::FromString(CombatFailure(Core->NativeEncounterRecoveryStatus)));
     const float TargetOffset=Targets->GetScrollOffset(),ActionOffset=ActionScroll->GetScrollOffset();
-    LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
+    LiveButtons.Reset();
+    if (bShowingRulerCommands)
+    {
+        LiveRail.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
+    }
+    else
+    {
+        if (!LiveRail) LiveRail=MakeShared<FOGNativeBattlePanel>();
+        LiveRail->Begin(*Targets,*Commands,State.BattleId,*Source,Battle->GetNativeAbilityRevision(),
+            AppliedExtent,WorldMode,DetailsBattle.IsValid(),bAppliedMirror);
+    }
+    ON_SCOPE_EXIT
+    {
+        if (LiveRail && LiveRail->bUpdating)
+        {
+            LiveRail->Finish(*Targets,*Commands);
+            if (LiveRail->Cards.bChanged) Targets->SetScrollOffset(TargetOffset);
+            if (LiveRail->Actions.bChanged) ActionScroll->SetScrollOffset(ActionOffset);
+            // Ongoing casts and cooldowns should not rescan every widget
+            // in the application, or drop kinetic scrolling on the rail.
+            bNeedsTreeRefresh=!WorldMode || LiveRail->Actions.bChanged || LiveRail->Cards.bChanged;
+        }
+        else
+        {
+            Targets->SetScrollOffset(TargetOffset);
+            ActionScroll->SetScrollOffset(ActionOffset);
+        }
+    };
     TSet<FOGEntityId> Bodies;
     // The exact possessed pawn can be the canonical control source without
     // a separate visual reservation. Never use it to cover a stale claim.
@@ -1028,7 +1242,7 @@ void UOGNativeBattleWidget::Refresh()
         // Never infer an enemy health percentage from the privileged battle state.
         TOptional<float> Meter;
         if (bPersonal) Meter=HealthFraction(Unit.CurrentHp,Unit.Stats.MaxHp);
-        AddTargetCard(Name,Context,HpLine,I,bShowingRulerCommands?FName(TEXT("ruler_command_target")):NAME_None,
+        AddTargetCard(Unit.UnitEntityId,Name,Context,HpLine,I,bShowingRulerCommands?FName(TEXT("ruler_command_target")):NAME_None,
             bShowingRulerCommands?(Unit.IsLivingFieldTarget()||bCommandReserve):
                 !DetailsBattle.IsValid()&&Own&&(bDefeatedAlly||(Unit.IsAlive()&&Embodied)),Selected,Meter,StatusLabel);
     }
@@ -1054,8 +1268,6 @@ void UOGNativeBattleWidget::Refresh()
                 Reason, TEXT("ruler_command_issue"), Slot,
                 Offer && Offer->bAvailable && !bPerformingAuthoredStrike && !StagedIntent && !bRulerCommandInProgress, false, Width);
         }
-        Targets->SetScrollOffset(TargetOffset);
-        ActionScroll->SetScrollOffset(ActionOffset);
         return;
     }
     const bool bDetails=DetailsBattle.IsValid();
@@ -1157,18 +1369,14 @@ void UOGNativeBattleWidget::Refresh()
             continue;
         }
         const FString Label=CommandName+(Own && !Enabled?TEXT("\n")+Reason:FString());
-        auto* Control=AddButton(Commands,Label,Enabled?Hint:Reason,Command.Id,INDEX_NONE,Enabled,false,Width);
+        auto* Control=AddButton(Commands,Label,Enabled?Hint:Reason,Command.Id,INDEX_NONE,Enabled,false,Width,&Command);
         Control->PresentedSkill=Command.SkillId;
         Control->PresentedBranch=Command.Branch;
         Control->PresentedMode=Command.Mode;
     }
     if (Set.Commands.IsEmpty())
         AddAbilityReadout(TEXT("No available abilities"),TEXT("Check this character’s equipped skills."),FString(),Available);
-    if (bDetails)
-    {
-        Targets->SetScrollOffset(TargetOffset); ActionScroll->SetScrollOffset(ActionOffset);
-        return;
-    }
+    if (bDetails) return;
     if (!Set.Commands.IsEmpty())
         AddButton(Commands,TEXT("Ability details"),TEXT("Read effects, costs and timing without acting."),
             TEXT("screen_ability_open"),INDEX_NONE,true,false,Width);
@@ -1196,7 +1404,6 @@ void UOGNativeBattleWidget::Refresh()
     AddButton(Commands,TEXT("Pause"),TEXT("Open the existing pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Ruler"),TEXT("Return to the existing Ruler interface."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
-    Targets->SetScrollOffset(TargetOffset); ActionScroll->SetScrollOffset(ActionOffset);
 }
 
 void UOGNativeBattleWidget::RefreshTurnTimeline(const FOGTurnBattle& Battle,
@@ -1337,13 +1544,18 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
             Source!=Button.PresentedSource || !IsValid(Actual) ||
             (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
              Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence)) { Reject(); return; }
-        if (bOpenDetails)
+        if (bOpenDetails || Button.PresentedSkill.IsValid())
         {
             const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Source;});
-            if (!Unit || bEditingTactics || bShowingRulerCommands || InspectedBattle.IsValid() ||
+            if (!Unit || Button.PresentedKitRevision!=Battle->GetNativeAbilityRevision() ||
+                Unit->SkillSet.CurrentForm!=Button.PresentedVersion) { Reject(); return; }
+        }
+        if (bOpenDetails)
+        {
+            if (bEditingTactics || bShowingRulerCommands || InspectedBattle.IsValid() ||
                 State.Status!=EOGTurnBattleStatus::Running || DetailsBattle.IsValid())
             { Reject(); return; }
-            DetailsBattle=State.BattleId; DetailsUnit=Source; DetailsVersion=Unit->SkillSet.CurrentForm;
+            DetailsBattle=State.BattleId; DetailsUnit=Source; DetailsVersion=Button.PresentedVersion;
             bDetailsWorld=State.ExecutionMode==EOGCombatExecutionMode::World;
             PreDetailsOffset=ActionScroll->GetScrollOffset();
             ActionScroll->SetScrollOffset(0.f); Signature.Reset(); Refresh();

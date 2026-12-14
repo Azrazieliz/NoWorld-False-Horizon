@@ -22,6 +22,7 @@ class UCanvasPanelSlot;
 class UCanvasPanel;
 class USizeBox;
 struct FOGNativeBattleCommandSet;
+struct FOGNativeBattlePanel;
 
 UCLASS()
 class OFFLINEGAME_API UOGNativeBattleButton : public UButton
@@ -33,7 +34,8 @@ public:
     int32 TargetIndex = INDEX_NONE;
     FString PresentedSignature;
     FOGEntityId PresentedBattle, PresentedSource, PresentedTarget;
-    FOGContentId PresentedSkill, PresentedRulerCommand;
+    FOGContentId PresentedSkill, PresentedRulerCommand, PresentedVersion;
+    int64 PresentedKitRevision=-1;
     FName PresentedBranch, PresentedMode;
     TArray<FOGEntityId> PresentedSelection;
     uint8 PresentedExecutionMode = 0, PresentedStatus = 0;
@@ -73,7 +75,7 @@ private:
     FOGContentId DetailsVersion;
     bool bDetailsWorld=false;
     float PreDetailsOffset=0.f;
-    void AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
+    void AddTargetCard(const FOGEntityId& UnitId,const FString& Name,const FString& Context,const FString& Vitality,
         int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,
         const FString& StatusLabel=FString());
     void ActivateFormationInspection(FName Command, int32 UnitIndex);
@@ -128,9 +130,12 @@ private:
     void StampButton(UOGNativeBattleButton& Button);
     TArray<FOGEntityId> ReadSelection() const;
     TArray<TWeakObjectPtr<UOGNativeBattleButton>> LiveButtons;
+    TSharedPtr<FOGNativeBattlePanel> LiveRail;
     FOGEntityId RenderedSource;
+    FOGContentId RenderedVersion;
     UOGNativeBattleButton* AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
-        FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width);
+        FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width,
+        const FOGNativeBattleCommand* Ability=nullptr);
     TWeakObjectPtr<AOGWorldPrototypeCharacter> Character;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Heading;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Resources;
