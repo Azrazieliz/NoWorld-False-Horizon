@@ -45,6 +45,8 @@ import java.io.OutputStream;
                   dst="$S(BuildDir)/src/com/epicgames/unreal/VolumeReceiver.java" />
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGExternalBackupStore.java"
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGExternalBackupStore.java" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGDocumentTransfer.java"
+                  dst="$S(BuildDir)/src/com/epicgames/unreal/OGDocumentTransfer.java" />
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGSignedDeliveryFolder.java"
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGSignedDeliveryFolder.java" />
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGPhoneWorkPressure.java"
@@ -55,6 +57,9 @@ import java.io.OutputStream;
         <insert><![CDATA[
 -keepclassmembers class com.epicgames.unreal.GameActivity {
     public static long[] AndroidThunkJava_OGPhoneWorkPressure();
+    public boolean AndroidThunkJava_OG*(...);
+    public void AndroidThunkJava_OG*(...);
+    public java.lang.String AndroidThunkJava_OG*(...);
 }
         ]]></insert>
     </proguardAdditions>
@@ -101,26 +106,22 @@ public String AndroidThunkJava_OGGetAutomaticBackupState()
 private static final Object OGBackupTransferLock = new Object();
 private static final java.util.concurrent.ExecutorService OGBackupDocumentIO =
         java.util.concurrent.Executors.newSingleThreadExecutor();
-private static String OGBackupExportSource = "";
-private static String OGBackupExportExpectedHash = "";
-private static String OGBackupImportDestination = "";
+private static OGDocumentTransfer OGDocumentSelection;
 private static String OGLastImportTarget = "";
 private static String OGImportProblem = "error";
 private static int OGExpectedPickerCode;
 private static volatile OGSignedDeliveryFolder OGDeliveryFolder;
-private static String OGImportExpectedSha256 = "";
-private static long OGImportMaximumBytes = 0;
 private static boolean OGBackupPickerClaimed = false;
 private static volatile String OGPublishedImportPath = "";
 private static volatile String OGBackupTransferState = "idle";
 private static volatile String OGBackupTransferDetail = "";
 
-private boolean OGBackupTransferPending()
+private static boolean OGBackupTransferPending()
 {
     return "pending_export".equals(OGBackupTransferState) || "pending_import".equals(OGBackupTransferState);
 }
 
-private boolean OGClaimBackupPickerResult(String expected, int requestCode)
+private static boolean OGClaimBackupPickerResult(String expected, int requestCode)
 {
     synchronized (OGBackupTransferLock)
     {
@@ -130,107 +131,112 @@ private boolean OGClaimBackupPickerResult(String expected, int requestCode)
     }
 }
 
-private void OGStartBackupPicker(Intent intent, int requestCode, String expected)
+private static void OGFinishPicker(int code, String state, String detail, String problem)
 {
-    runOnUiThread(() -> {
-        try
-        {
-            startActivityForResult(intent, requestCode);
-        }
-        catch (RuntimeException error)
-        {
-            android.util.Log.w("NoWorld", "Android document picker could not open.", error);
-            if (OGClaimBackupPickerResult(expected, requestCode))
+    synchronized (OGBackupTransferLock)
+    {
+        if (!OGBackupTransferPending() || !OGBackupPickerClaimed || OGExpectedPickerCode != code) return;
+        if (code == OG_BACKUP_IMPORT_REQUEST && "imported".equals(state) && OGDocumentSelection != null)
+            OGPublishedImportPath = OGDocumentSelection.requestedPath;
+        OGImportProblem = problem;
+        OGDocumentSelection = null;
+        OGExpectedPickerCode = 0;
+        OGBackupTransferDetail = detail;
+        OGBackupTransferState = state;
+    }
+}
+
+private boolean OGStartBackupPicker(Intent intent, int requestCode, String expected,
+        OGDocumentTransfer document, OGSignedDeliveryFolder folder, String importPath)
+{
+    synchronized (OGBackupTransferLock)
+    {
+        if (OGBackupTransferPending() || isFinishing() || isDestroyed()) return false;
+        OGExpectedPickerCode = requestCode;
+        OGDocumentSelection = document;
+        OGDeliveryFolder = folder;
+        OGLastImportTarget = importPath;
+        if ("pending_import".equals(expected)) OGPublishedImportPath = "";
+        OGImportProblem = "error";
+        OGBackupPickerClaimed = false;
+        OGBackupTransferDetail = "";
+        OGBackupTransferState = expected;
+    }
+    try
+    {
+        runOnUiThread(() -> {
+            try
             {
-                OGBackupTransferDetail = "Android Files could not open. Try again when it is available.";
-                OGBackupTransferState = "error";
+                startActivityForResult(intent, requestCode);
             }
-        }
-    });
-}
-
-public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName, String expectedCatalogHash)
-{
-    synchronized (OGBackupTransferLock)
-    {
-        if (OGBackupTransferPending()) return;
-        OGLastImportTarget = "";
-        OGExpectedPickerCode = OG_BACKUP_EXPORT_REQUEST;
-        OGDeliveryFolder = null;
-        OGBackupExportSource = sourcePath != null ? sourcePath : "";
-        OGBackupExportExpectedHash = expectedCatalogHash != null ? expectedCatalogHash : "";
-        OGBackupPickerClaimed = false;
-        OGBackupTransferDetail = "";
-        OGBackupTransferState = "pending_export";
+            catch (RuntimeException error)
+            {
+                if (OGClaimBackupPickerResult(expected, requestCode))
+                    OGFinishPicker(requestCode, "error", "Android Files could not open. Try again.", "error");
+            }
+        });
+        // True means the request was accepted, not that a copy exists.
+        return !"error".equals(OGBackupTransferState);
     }
-
-    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-    intent.addCategory(Intent.CATEGORY_OPENABLE);
-    intent.setType("application/octet-stream");
-    intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
-    OGStartBackupPicker(intent, OG_BACKUP_EXPORT_REQUEST, "pending_export");
-}
-
-public void AndroidThunkJava_OGImportBackup(String destinationPath)
-{
-    AndroidThunkJava_OGImportCheckedDocument(destinationPath, "", "0");
-}
-
-public void AndroidThunkJava_OGImportCheckedDocument(String destinationPath, String expectedSha256, String maxBytes)
-{
-    synchronized (OGBackupTransferLock)
+    catch (RuntimeException error)
     {
-        if (OGBackupTransferPending()) return;
-        OGPublishedImportPath = "";
-        OGLastImportTarget = destinationPath != null ? destinationPath : "";
-        OGExpectedPickerCode = OG_BACKUP_IMPORT_REQUEST;
-        OGDeliveryFolder = null;
-        OGImportProblem = "error";
-        try
-        {
-            long maximum = Long.parseLong(maxBytes);
-            if (maximum < 0 || expectedSha256 == null ||
-                    (!expectedSha256.isEmpty() && !expectedSha256.matches("[0-9a-f]{64}")))
-                throw new IllegalArgumentException();
-            OGImportMaximumBytes = maximum;
-            OGImportExpectedSha256 = expectedSha256;
-        }
-        catch (IllegalArgumentException invalid)
-        {
-            OGBackupTransferDetail = "The requested import does not have a valid file identity.";
-            OGBackupTransferState = "error";
-            return;
-        }
-        OGBackupImportDestination = destinationPath != null ? destinationPath : "";
-        OGBackupPickerClaimed = false;
-        OGBackupTransferDetail = "";
-        OGBackupTransferState = "pending_import";
+        if (OGClaimBackupPickerResult(expected, requestCode))
+            OGFinishPicker(requestCode, "error", "Android Files could not open. Try again.", "error");
+        return false;
     }
-
-    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-    intent.addCategory(Intent.CATEGORY_OPENABLE);
-    intent.setType("*/*");
-    OGStartBackupPicker(intent, OG_BACKUP_IMPORT_REQUEST, "pending_import");
 }
 
-public void AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String maximumDocument, String catalogChoice)
+public boolean AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName, String expectedCatalogHash)
 {
-    synchronized (OGBackupTransferLock)
+    try
     {
-        if (OGBackupTransferPending()) return;
-        OGExpectedPickerCode = OG_DELIVERY_FOLDER_REQUEST;
-        OGBackupPickerClaimed = false;
-        OGPublishedImportPath = "";
-        OGLastImportTarget = stagingRoot;
-        OGImportProblem = "error";
-        OGBackupTransferDetail = "";
-        OGDeliveryFolder = new OGSignedDeliveryFolder(getApplicationContext().getContentResolver(),
-                new File(stagingRoot), Long.parseLong(maximumDocument), catalogChoice);
-        OGBackupTransferState = "pending_import";
+        if (suggestedName == null || suggestedName.isEmpty()) return false;
+        OGDocumentTransfer transfer = new OGDocumentTransfer(
+                getApplicationContext(), true, sourcePath, expectedCatalogHash, 0);
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        return OGStartBackupPicker(intent, OG_BACKUP_EXPORT_REQUEST, "pending_export", transfer, null, "");
     }
-    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-    picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    OGStartBackupPicker(picker, OG_DELIVERY_FOLDER_REQUEST, "pending_import");
+    catch (Exception invalid) { return false; }
+}
+
+public boolean AndroidThunkJava_OGImportBackup(String destinationPath)
+{
+    return AndroidThunkJava_OGImportCheckedDocument(destinationPath, "", "0");
+}
+
+public boolean AndroidThunkJava_OGImportCheckedDocument(String destinationPath, String expectedSha256, String maxBytes)
+{
+    try
+    {
+        OGDocumentTransfer transfer = new OGDocumentTransfer(
+                getApplicationContext(), false, destinationPath, expectedSha256, Long.parseLong(maxBytes));
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return OGStartBackupPicker(intent, OG_BACKUP_IMPORT_REQUEST, "pending_import", transfer, null, destinationPath);
+    }
+    catch (Exception invalid) { return false; }
+}
+
+public boolean AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String maximumDocument, String catalogChoice)
+{
+    try
+    {
+        long maximum = Long.parseLong(maximumDocument);
+        if (stagingRoot == null || !new File(stagingRoot).isAbsolute() || maximum <= 0 || catalogChoice == null)
+            return false;
+        OGSignedDeliveryFolder folder = new OGSignedDeliveryFolder(getApplicationContext().getContentResolver(),
+                new File(stagingRoot), maximum, catalogChoice);
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return OGStartBackupPicker(picker, OG_DELIVERY_FOLDER_REQUEST, "pending_import", null, folder, stagingRoot);
+    }
+    catch (Exception invalid) { return false; }
 }
 
 public void AndroidThunkJava_OGCancelDeliveryFolder()
@@ -301,227 +307,62 @@ public String AndroidThunkJava_OGImportOutcome(String destinationPath)
 
 public String AndroidThunkJava_OGGetBackupTransferState()
 {
-    return OGBackupTransferState + "|" + OGBackupTransferDetail;
-}
-
-private boolean OGMatchesCatalogDigest(byte[] bytes, String expected)
-{
-    if (expected.length() != 2 * bytes.length) return false;
-    for (int i = 0; i < bytes.length; ++i)
+    synchronized (OGBackupTransferLock)
     {
-        int high = Character.digit(expected.charAt(2 * i), 16);
-        int low = Character.digit(expected.charAt(2 * i + 1), 16);
-        if (high < 0 || low < 0 || ((high << 4) | low) != (bytes[i] & 0xff)) return false;
+        return OGBackupTransferState + "|" + OGBackupTransferDetail;
     }
-    return true;
 }
 
-private boolean OGCopyFileToUri(String sourcePath, Uri destination, String expectedCatalogHash)
+private static void OGAcceptDocumentResult(int code, Intent selection)
 {
+    final OGDocumentTransfer document = OGDocumentSelection;
+    final OGSignedDeliveryFolder folder = OGDeliveryFolder;
+    final boolean tree = code == OG_DELIVERY_FOLDER_REQUEST;
+    if (selection == null || selection.getData() == null)
+    {
+        OGFinishPicker(code, "cancelled", "", "cancelled");
+        return;
+    }
+    final Uri uri = selection.getData();
+    final int grants = selection.getFlags();
+    if ((tree ? folder == null : document == null) ||
+            (grants & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0)
+    {
+        OGFinishPicker(code, "error", "The selected file is unavailable.", "error");
+        return;
+    }
     try
     {
-        java.security.MessageDigest expected = java.security.MessageDigest.getInstance("SHA-256");
-        // The existing catalog stores MD5; keep that format for selection
-        // custody independently of the SHA-256 transfer/readback check.
-        final boolean packageHash = expectedCatalogHash.startsWith("sha256:");
-        java.security.MessageDigest catalogDigest = expectedCatalogHash.isEmpty() || packageHash
-                ? null : java.security.MessageDigest.getInstance("MD5");
-        byte[] buffer = new byte[1024 * 1024];
-        try (InputStream input = new FileInputStream(new File(sourcePath));
-             OutputStream output = getContentResolver().openOutputStream(destination, "w"))
-        {
-            if (output == null)
+        OGBackupDocumentIO.execute(() -> {
+            String state = "error";
+            String detail = "";
+            String problem = "error";
+            try
             {
-                OGBackupTransferDetail = "The destination backup document could not be opened.";
-                return false;
-            }
-            int read;
-            while ((read = input.read(buffer)) != -1)
-            {
-                if (read > 0)
+                if (tree)
                 {
-                    output.write(buffer, 0, read);
-                    expected.update(buffer, 0, read);
-                    if (catalogDigest != null) catalogDigest.update(buffer, 0, read);
+                    // No persisted tree permission or generic World import receipt.
+                    if (folder.stage(uri)) state = "staged_collection";
+                }
+                else if (document.transfer(uri, grants))
+                {
+                    state = code == OG_BACKUP_EXPORT_REQUEST ? "exported" : "imported";
+                }
+                else
+                {
+                    detail = document.detail;
+                    problem = document.problem;
                 }
             }
-            output.flush();
-        }
-
-        if (catalogDigest != null && !OGMatchesCatalogDigest(catalogDigest.digest(), expectedCatalogHash))
-        {
-            OGBackupTransferDetail = "The exported backup no longer matched its catalog selection.";
-            return false;
-        }
-
-        // A provider can accept writes without preserving the bytes. Report
-        // success only when this freshly exported document reads back exactly.
-        java.security.MessageDigest written = java.security.MessageDigest.getInstance("SHA-256");
-        try (InputStream input = getContentResolver().openInputStream(destination))
-        {
-            if (input == null)
+            finally
             {
-                OGBackupTransferDetail = "The exported backup document could not be verified.";
-                return false;
+                OGFinishPicker(code, state, detail, problem);
             }
-            for (int read; (read = input.read(buffer)) != -1; )
-            {
-                if (read > 0) written.update(buffer, 0, read);
-            }
-        }
-        final byte[] transferred = expected.digest();
-        if (packageHash && !OGMatchesCatalogDigest(transferred, expectedCatalogHash.substring(7)))
-        {
-            OGBackupTransferDetail = "The exported package no longer matched its verified installation.";
-            return false;
-        }
-        if (!java.security.MessageDigest.isEqual(transferred, written.digest()))
-        {
-            OGBackupTransferDetail = "The exported backup bytes did not match the source.";
-            return false;
-        }
-        return true;
+        });
     }
-    catch (Exception e)
+    catch (RuntimeException error)
     {
-        android.util.Log.w("NoWorld", "Document export interrupted.", e);
-        OGBackupTransferDetail = "The selected storage could not finish writing the document.";
-        return false;
-    }
-}
-
-private boolean OGCopyPinnedPackageToUri(String sourcePath, String sourceHash, Uri destination)
-{
-    File staged = null;
-    try
-    {
-        // The user can leave the picker open while the installed source moves
-        // or changes. Read it once into a private image verified before SAF IO.
-        staged = File.createTempFile("og-package-export-", ".pak", getCacheDir());
-        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-        byte[] buffer = new byte[1024 * 1024];
-        try (InputStream input = new FileInputStream(new File(sourcePath));
-             OutputStream output = new FileOutputStream(staged))
-        {
-            for (int read; (read = input.read(buffer)) != -1; )
-            {
-                if (read > 0)
-                {
-                    digest.update(buffer, 0, read);
-                    output.write(buffer, 0, read);
-                }
-            }
-        }
-        StringBuilder observed = new StringBuilder(64);
-        final char[] alphabet = "0123456789abcdef".toCharArray();
-        for (byte value : digest.digest())
-        {
-            observed.append(alphabet[(value & 0xFF) >>> 4]);
-            observed.append(alphabet[value & 0x0F]);
-        }
-        if (!sourceHash.equals(observed.toString()))
-        {
-            OGBackupTransferDetail = "The selected package no longer matches the verified installation.";
-            return false;
-        }
-        return OGCopyFileToUri(staged.getPath(), destination, "sha256:" + sourceHash);
-    }
-    catch (Exception e)
-    {
-        android.util.Log.w("NoWorld", "Verified package export interrupted.", e);
-        OGBackupTransferDetail = "The verified package could not be prepared for export.";
-        return false;
-    }
-    finally
-    {
-        if (staged != null) staged.delete();
-    }
-}
-
-private boolean OGCopyUriToFile(Uri source, String destinationPath, String expectedSha256, long maximumBytes)
-{
-    File staged = null;
-    try
-    {
-        if (destinationPath.isEmpty())
-        {
-            OGBackupTransferDetail = "Import staging destination is missing.";
-            return false;
-        }
-        File destination = new File(destinationPath).getAbsoluteFile();
-        File parent = destination.getParentFile();
-        if (parent == null || (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()))
-        {
-            OGBackupTransferDetail = "Could not create the import staging directory.";
-            return false;
-        }
-
-        // A failed or cancelled replacement leaves the previously staged
-        // document in place. Native receipt and signature checks still run
-        // separately before any installation or canonical save replacement.
-        java.security.MessageDigest digest = expectedSha256.isEmpty() ? null :
-                java.security.MessageDigest.getInstance("SHA-256");
-        long length = 0;
-        staged = File.createTempFile("og-import-", ".pending", parent);
-        try (InputStream input = getContentResolver().openInputStream(source))
-        {
-            if (input == null)
-            {
-                OGBackupTransferDetail = "The selected document could not be opened.";
-                return false;
-            }
-            try (FileOutputStream output = new FileOutputStream(staged))
-            {
-                byte[] buffer = new byte[1024 * 1024];
-                int read;
-                while ((read = input.read(buffer)) != -1)
-                {
-                    if (read <= 0 || (maximumBytes > 0 && read > maximumBytes - length))
-                    {
-                        OGImportProblem = "invalid_document";
-                        OGBackupTransferDetail = "The selected document is unreadable or exceeds the supported document size.";
-                        return false;
-                    }
-                    length += read;
-                    if (digest != null) digest.update(buffer, 0, read);
-                    output.write(buffer, 0, read);
-                }
-                if (length == 0)
-                {
-                    OGImportProblem = "invalid_document";
-                    OGBackupTransferDetail = "The selected document is empty.";
-                    return false;
-                }
-                if (digest != null)
-                {
-                    if (!OGMatchesCatalogDigest(digest.digest(), expectedSha256))
-                    {
-                        OGImportProblem = "wrong_revision";
-                        OGBackupTransferDetail = "The chosen archive does not match this content revision.";
-                        return false;
-                    }
-                }
-                output.flush();
-                output.getFD().sync();
-            }
-        }
-        // Android's native rename is a same-directory publication, not a byte copy.
-        android.system.Os.rename(staged.getAbsolutePath(), destination.getAbsolutePath());
-        staged = null;
-        return true;
-    }
-    catch (Exception e)
-    {
-        android.util.Log.w("NoWorld", "Save document import interrupted.", e);
-        OGBackupTransferDetail = "The selected document could not be copied. Check that the file is available and there is room on this device.";
-        return false;
-    }
-    finally
-    {
-        if (staged != null)
-        {
-            staged.delete();
-        }
+        OGFinishPicker(code, "error", "The file transfer could not start.", "error");
     }
 }
         ]]></insert>
@@ -534,78 +375,11 @@ if (requestCode == OG_BACKUP_FOLDER_REQUEST)
     OGExternalBackupStore.acceptFolder(this, resultCode, data);
 }
 
-if (requestCode == OG_DELIVERY_FOLDER_REQUEST && OGClaimBackupPickerResult("pending_import", requestCode))
+if ((requestCode == OG_DELIVERY_FOLDER_REQUEST || requestCode == OG_BACKUP_IMPORT_REQUEST ||
+        requestCode == OG_BACKUP_EXPORT_REQUEST) &&
+        OGClaimBackupPickerResult(requestCode == OG_BACKUP_EXPORT_REQUEST ? "pending_export" : "pending_import", requestCode))
 {
-    final OGSignedDeliveryFolder transfer = OGDeliveryFolder;
-    if (resultCode == RESULT_OK && data != null && data.getData() != null && transfer != null)
-    {
-        Uri folder = data.getData();
-        OGBackupDocumentIO.execute(() -> {
-            // Staging is not installation. No persisted tree permission,
-            // write access to the source, or generic save-import receipt.
-            OGBackupTransferState = transfer.stage(folder) ? "staged_collection" : "error";
-        });
-    }
-    else OGBackupTransferState = "cancelled";
-}
-
-if (requestCode == OG_BACKUP_EXPORT_REQUEST && OGClaimBackupPickerResult("pending_export", requestCode))
-{
-    if (resultCode == RESULT_OK && data != null && data.getData() != null)
-    {
-        Uri uri = data.getData();
-        OGBackupDocumentIO.execute(() -> {
-            boolean exported = OGBackupExportExpectedHash.startsWith("sha256:") ?
-                    OGCopyPinnedPackageToUri(OGBackupExportSource, OGBackupExportExpectedHash.substring(7), uri) :
-                    OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash);
-            OGBackupExportSource = "";
-            OGBackupExportExpectedHash = "";
-            if (exported)
-            {
-                OGBackupTransferDetail = uri.toString();
-                OGBackupTransferState = "exported";
-            }
-            else
-            {
-                OGBackupTransferState = "error";
-            }
-        });
-    }
-    else
-    {
-        OGBackupExportSource = "";
-        OGBackupExportExpectedHash = "";
-        OGBackupTransferDetail = "";
-        OGBackupTransferState = "cancelled";
-    }
-}
-
-if (requestCode == OG_BACKUP_IMPORT_REQUEST && OGClaimBackupPickerResult("pending_import", requestCode))
-{
-    if (resultCode == RESULT_OK && data != null && data.getData() != null)
-    {
-        Uri uri = data.getData();
-        OGBackupDocumentIO.execute(() -> {
-            if (OGCopyUriToFile(uri, OGBackupImportDestination, OGImportExpectedSha256, OGImportMaximumBytes))
-            {
-                OGPublishedImportPath = OGBackupImportDestination;
-                OGBackupImportDestination = "";
-                OGBackupTransferDetail = uri.toString();
-                OGBackupTransferState = "imported";
-            }
-            else
-            {
-                OGBackupImportDestination = "";
-                OGBackupTransferState = "error";
-            }
-        });
-    }
-    else
-    {
-        OGBackupImportDestination = "";
-        OGBackupTransferDetail = "";
-        OGBackupTransferState = "cancelled";
-    }
+    OGAcceptDocumentResult(requestCode, resultCode == RESULT_OK ? data : null);
 }
         ]]></insert>
     </gameActivityOnActivityResultAdditions>

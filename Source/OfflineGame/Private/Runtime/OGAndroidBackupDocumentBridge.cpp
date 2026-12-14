@@ -14,74 +14,73 @@ bool CallPickerMethod(
     const char* MethodName,
     const char* Signature,
     const TArray<FString>& Arguments,
-    FString& OutError)
+    FString& OutError,
+    FString* OutText=nullptr)
 {
-    JNIEnv* Env = FAndroidApplication::GetJavaEnv();
-    if (!Env)
+    JNIEnv* Env=FAndroidApplication::GetJavaEnv();
+    if (OutText) OutText->Reset();
+    if (!Env || !FJavaWrapper::GameActivityThis || !FJavaWrapper::GameActivityClassID ||
+        Arguments.Num()>3 || Env->ExceptionCheck())
     {
-        OutError = TEXT("Android Java environment is unavailable.");
+        OutError=TEXT("Android Files is not available yet.");
         return false;
     }
 
-    jmethodID Method = FJavaWrapper::FindMethod(
-        Env,
-        FJavaWrapper::GameActivityClassID,
-        MethodName,
-        Signature,
-        false);
-    if (!Method)
+    // Local refs cannot outlive an Activity replacement or a failed call.
+    // JNI modified UTF-8 is not regular UTF-8. Keep paths and titles in
+    // UTF-16 all the way through, including supplementary characters.
+    if (Env->PushLocalFrame(8)!=JNI_OK)
     {
-        OutError = TEXT("Android backup document bridge method is unavailable.");
+        if (Env->ExceptionCheck()) Env->ExceptionClear();
+        OutError=TEXT("Android could not prepare the file selection.");
         return false;
     }
-
-    if (Arguments.IsEmpty())
+    const bool bAccepted=[&]()
     {
-        FJavaWrapper::CallVoidMethod(Env, FJavaWrapper::GameActivityThis, Method);
-        return true;
-    }
+        jobject Activity=Env->NewLocalRef(FJavaWrapper::GameActivityThis);
+        if (!Activity || Env->ExceptionCheck()) return false;
+        jmethodID Method=Env->GetMethodID(FJavaWrapper::GameActivityClassID,MethodName,Signature);
+        if (!Method || Env->ExceptionCheck()) return false;
+        jvalue Values[3]{};
+        for (int32 I=0;I<Arguments.Num();++I)
+        {
+            const auto Units=StringCast<UTF16CHAR>(*Arguments[I],Arguments[I].Len());
+            Values[I].l=Env->NewString(reinterpret_cast<const jchar*>(Units.Get()),Units.Length());
+            if (!Values[I].l || Env->ExceptionCheck()) return false;
+        }
 
-    if (Arguments.Num() == 1)
+        const char* Return=FCStringAnsi::Strchr(Signature,')');
+        if (!Return) return false;
+        if (Return[1]=='Z' && !OutText)
+            return Env->CallBooleanMethodA(Activity,Method,Values)==JNI_TRUE;
+        if (Return[1]=='V' && !OutText)
+        {
+            Env->CallVoidMethodA(Activity,Method,Values);
+            return true;
+        }
+        if (!OutText || FCStringAnsi::Strcmp(Return+1,"Ljava/lang/String;")!=0) return false;
+        auto Result=static_cast<jstring>(Env->CallObjectMethodA(Activity,Method,Values));
+        if (!Result || Env->ExceptionCheck()) return false;
+        const jsize Count=Env->GetStringLength(Result);
+        if (Env->ExceptionCheck()) return false;
+        if (!Count) return true;
+        const jchar* Chars=Env->GetStringChars(Result,nullptr);
+        if (!Chars) return false;
+        const auto Converted=StringCast<TCHAR>(reinterpret_cast<const UTF16CHAR*>(Chars),Count);
+        OutText->AppendChars(Converted.Get(),Converted.Length());
+        Env->ReleaseStringChars(Result,Chars);
+        return true;
+    }();
+    const bool bException=Env->ExceptionCheck();
+    if (bException) Env->ExceptionClear();
+    Env->PopLocalFrame(nullptr);
+    if (!bAccepted || bException)
     {
-        jstring A0 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[0]));
-        FJavaWrapper::CallVoidMethod(
-            Env,
-            FJavaWrapper::GameActivityThis,
-            Method,
-            A0);
-        Env->DeleteLocalRef(A0);
-        return true;
+        if (OutText) OutText->Reset();
+        OutError=TEXT("The selection changed, Android Files is busy, or the request could not start.");
+        return false;
     }
-
-    if (Arguments.Num() == 2)
-    {
-        jstring A0 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[0]));
-        jstring A1 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[1]));
-        FJavaWrapper::CallVoidMethod(
-            Env,
-            FJavaWrapper::GameActivityThis,
-            Method,
-            A0,
-            A1);
-        Env->DeleteLocalRef(A0);
-        Env->DeleteLocalRef(A1);
-        return true;
-    }
-
-    if (Arguments.Num() == 3)
-    {
-        jstring A0 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[0]));
-        jstring A1 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[1]));
-        jstring A2 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[2]));
-        FJavaWrapper::CallVoidMethod(Env, FJavaWrapper::GameActivityThis, Method, A0, A1, A2);
-        Env->DeleteLocalRef(A0);
-        Env->DeleteLocalRef(A1);
-        Env->DeleteLocalRef(A2);
-        return true;
-    }
-
-    OutError = TEXT("Unsupported Android backup bridge argument count.");
-    return false;
+    return true;
 }
 #endif
 }
@@ -99,16 +98,16 @@ bool FOGAndroidBackupDocumentBridge::LaunchExport(
     { OutError=TEXT("Finish the pending Android document transfer first."); return false; }
     OutError.Reset();
 
-    if (SourceBackupPath.IsEmpty() ||
+    if (SourceBackupPath.IsEmpty() || ExpectedCatalogHash.IsEmpty() ||
         SuggestedFileName.IsEmpty())
     {
-        OutError = TEXT("Backup export source/name is empty.");
+        OutError = TEXT("The selected export must have a source, name and approved file identity.");
         return false;
     }
 
     return CallPickerMethod(
         "AndroidThunkJava_OGExportBackup",
-        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
         { IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*SourceBackupPath), SuggestedFileName, ExpectedCatalogHash },
         OutError);
 #else
@@ -143,14 +142,14 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
         { OutError=TEXT("Invalid import digest or document limit."); return false; }
         return CallPickerMethod(
             "AndroidThunkJava_OGImportCheckedDocument",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
             { IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath),
               ExpectedSha256.ToLower(), LexToString(MaximumBytes) },OutError);
     }
 
     return CallPickerMethod(
         "AndroidThunkJava_OGImportBackup",
-        "(Ljava/lang/String;)V",
+        "(Ljava/lang/String;)Z",
         { IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath) },
         OutError);
 #else
@@ -162,17 +161,11 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
 bool FOGAndroidBackupDocumentBridge::HasCompletedImport(const FString& InternalDestinationPath)
 {
 #if PLATFORM_ANDROID
-    JNIEnv* Env = FAndroidApplication::GetJavaEnv();
-    if (!Env || InternalDestinationPath.IsEmpty()) return false;
-    jmethodID Method = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID,
-        "AndroidThunkJava_OGHasPublishedImport", "(Ljava/lang/String;)Z", false);
-    if (!Method) return false;
-    const FString AbsolutePath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath);
-    jstring Argument = Env->NewStringUTF(TCHAR_TO_UTF8(*AbsolutePath));
-    if (!Argument) return false;
-    const bool bPublished = Env->CallBooleanMethod(FJavaWrapper::GameActivityThis, Method, Argument) == JNI_TRUE;
-    Env->DeleteLocalRef(Argument);
-    return bPublished;
+    if (InternalDestinationPath.IsEmpty()) return false;
+    const FString Absolute=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath);
+    FString Error;
+    return !Absolute.IsEmpty() && CallPickerMethod("AndroidThunkJava_OGHasPublishedImport",
+        "(Ljava/lang/String;)Z",{Absolute},Error);
 #else
     return false;
 #endif
@@ -181,23 +174,12 @@ bool FOGAndroidBackupDocumentBridge::HasCompletedImport(const FString& InternalD
 FName FOGAndroidBackupDocumentBridge::GetImportOutcome(const FString& InternalDestinationPath)
 {
 #if PLATFORM_ANDROID
-    JNIEnv* Env=FAndroidApplication::GetJavaEnv();
-    if (!Env || !FJavaWrapper::GameActivityThis || InternalDestinationPath.IsEmpty()) return NAME_None;
-    const jmethodID Method=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
-        "AndroidThunkJava_OGImportOutcome","(Ljava/lang/String;)Ljava/lang/String;",false);
-    if (!Method) return NAME_None;
+    if (InternalDestinationPath.IsEmpty()) return NAME_None;
     const FString Absolute=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath);
-    jstring Destination=Env->NewStringUTF(TCHAR_TO_UTF8(*Absolute));
-    if (!Destination) return NAME_None;
-    jstring Result=static_cast<jstring>(FJavaWrapper::CallObjectMethod(
-        Env,FJavaWrapper::GameActivityThis,Method,Destination));
-    Env->DeleteLocalRef(Destination);
-    if (!Result) return NAME_None;
-    const char* Utf=Env->GetStringUTFChars(Result,nullptr);
-    const FName Outcome=Utf && *Utf?FName(UTF8_TO_TCHAR(Utf)):NAME_None;
-    if (Utf) Env->ReleaseStringUTFChars(Result,Utf);
-    Env->DeleteLocalRef(Result);
-    return Outcome;
+    FString Error,Outcome;
+    if (Absolute.IsEmpty() || !CallPickerMethod("AndroidThunkJava_OGImportOutcome",
+            "(Ljava/lang/String;)Ljava/lang/String;",{Absolute},Error,&Outcome) || Outcome.IsEmpty()) return NAME_None;
+    return FName(*Outcome);
 #else
     return NAME_None;
 #endif
@@ -213,7 +195,7 @@ bool FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(const FString& Staging
     OutError.Reset();
     const FString Root=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*StagingRoot);
     if (Root.IsEmpty()) { OutError=TEXT("An internal staging directory is required."); return false; }
-    return CallPickerMethod("AndroidThunkJava_OGImportDeliveryFolder","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+    return CallPickerMethod("AndroidThunkJava_OGImportDeliveryFolder","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
         {Root,LexToString(FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters),CatalogChoice},OutError);
 #else
     OutError=TEXT("Delivery folder selection is available on Android."); return false;
@@ -232,17 +214,9 @@ bool FOGAndroidBackupDocumentBridge::DeliveryFolderStatus(FString& StageId,int32
 {
     StageId.Reset(); Complete=0; Total=0; Problem=NAME_None;
 #if PLATFORM_ANDROID
-    JNIEnv* Env=FAndroidApplication::GetJavaEnv();
-    if (!Env || !FJavaWrapper::GameActivityThis) return false;
-    const jmethodID Method=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
-        "AndroidThunkJava_OGDeliveryFolderStatus","()Ljava/lang/String;",false);
-    if (!Method) return false;
-    jstring Result=static_cast<jstring>(FJavaWrapper::CallObjectMethod(Env,FJavaWrapper::GameActivityThis,Method));
-    if (!Result) return false;
-    const char* Utf=Env->GetStringUTFChars(Result,nullptr);
-    const FString Status=UTF8_TO_TCHAR(Utf?Utf:"");
-    if (Utf) Env->ReleaseStringUTFChars(Result,Utf);
-    Env->DeleteLocalRef(Result);
+    FString Error,Status;
+    if (!CallPickerMethod("AndroidThunkJava_OGDeliveryFolderStatus","()Ljava/lang/String;",{},Error,&Status))
+        return false;
     TArray<FString> Fields;
     Status.ParseIntoArray(Fields,TEXT("|"),false);
     if (Fields.Num()!=4 || !LexTryParseString(Complete,*Fields[1]) || !LexTryParseString(Total,*Fields[2]) ||
@@ -260,40 +234,10 @@ FName FOGAndroidBackupDocumentBridge::GetTransferState(
 {
     OutDetail.Reset();
 #if PLATFORM_ANDROID
-    JNIEnv* Env = FAndroidApplication::GetJavaEnv();
-    if (!Env)
-    {
+    FString Combined;
+    if (!CallPickerMethod("AndroidThunkJava_OGGetBackupTransferState",
+            "()Ljava/lang/String;",{},OutDetail,&Combined) || Combined.IsEmpty())
         return FName(TEXT("error"));
-    }
-
-    jmethodID Method = FJavaWrapper::FindMethod(
-        Env,
-        FJavaWrapper::GameActivityClassID,
-        "AndroidThunkJava_OGGetBackupTransferState",
-        "()Ljava/lang/String;",
-        false);
-    if (!Method)
-    {
-        return FName(TEXT("error"));
-    }
-
-    jstring Result = static_cast<jstring>(
-        FJavaWrapper::CallObjectMethod(
-            Env,
-            FJavaWrapper::GameActivityThis,
-            Method));
-    if (!Result)
-    {
-        return FName(TEXT("idle"));
-    }
-
-    const char* Utf = Env->GetStringUTFChars(Result, nullptr);
-    FString Combined = UTF8_TO_TCHAR(Utf ? Utf : "");
-    if (Utf)
-    {
-        Env->ReleaseStringUTFChars(Result, Utf);
-    }
-    Env->DeleteLocalRef(Result);
 
     FString State;
     if (!Combined.Split(TEXT("|"), &State, &OutDetail))
@@ -322,14 +266,11 @@ bool FOGAndroidBackupDocumentBridge::ChooseAutomaticBackupFolder(FString& OutErr
 bool FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup()
 {
 #if PLATFORM_ANDROID
-    if (JNIEnv* Env = FAndroidApplication::GetJavaEnv())
-    {
-        const jmethodID Method = FJavaWrapper::FindMethod(
-            Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_OGShouldQueueAutomaticBackup", "()Z", false);
-        return Method && Env->CallBooleanMethod(FJavaWrapper::GameActivityThis, Method) == JNI_TRUE;
-    }
-#endif
+    FString Error;
+    return CallPickerMethod("AndroidThunkJava_OGShouldQueueAutomaticBackup","()Z",{},Error);
+#else
     return false;
+#endif
 }
 
 bool FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(
@@ -349,29 +290,9 @@ bool FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(
 FName FOGAndroidBackupDocumentBridge::GetAutomaticBackupState()
 {
 #if PLATFORM_ANDROID
-    if (JNIEnv* Env = FAndroidApplication::GetJavaEnv())
-    {
-        const jmethodID Method = FJavaWrapper::FindMethod(
-            Env, FJavaWrapper::GameActivityClassID, "AndroidThunkJava_OGGetAutomaticBackupState",
-            "()Ljava/lang/String;", false);
-        if (Method)
-        {
-            const jstring Result = static_cast<jstring>(
-                FJavaWrapper::CallObjectMethod(Env, FJavaWrapper::GameActivityThis, Method));
-            if (Result)
-            {
-                const char* Utf = Env->GetStringUTFChars(Result, nullptr);
-                const FName State(Utf ? UTF8_TO_TCHAR(Utf) : TEXT("no_folder"));
-                if (Utf)
-                {
-                    Env->ReleaseStringUTFChars(Result, Utf);
-                }
-                Env->DeleteLocalRef(Result);
-                return State;
-            }
-        }
-    }
-    return TEXT("no_folder");
+    FString Error,State;
+    return CallPickerMethod("AndroidThunkJava_OGGetAutomaticBackupState",
+        "()Ljava/lang/String;",{},Error,&State) && !State.IsEmpty()?FName(*State):FName(TEXT("no_folder"));
 #else
     return TEXT("unsupported");
 #endif

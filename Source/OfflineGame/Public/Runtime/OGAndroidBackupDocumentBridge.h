@@ -10,6 +10,8 @@
 class OFFLINEGAME_API FOGAndroidBackupDocumentBridge
 {
 public:
+    /** Request accepted only for a pinned catalog image or installed SHA-256.
+     * Success here does not mean the external document has been written. */
     static bool LaunchExport(
         const FString& SourceBackupPath,
         const FString& SuggestedFileName,
@@ -38,7 +40,7 @@ public:
     static bool QueueAutomaticBackup(const FString& SourcePath, const FString& Name, FString& OutError);
     static FName GetAutomaticBackupState();
 
-    /** Manual picker transfer state and selected URI or error detail. */
+    /** Manual picker state and user-safe detail. Provider URIs stay in Java. */
     static FName GetTransferState(
         FString& OutDetail);
 };

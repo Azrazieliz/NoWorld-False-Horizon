@@ -1281,6 +1281,11 @@ void UOGNativeBattleWidget::Refresh()
     }
     TArray<FOGEntityId> Selected=Body->GetSelectedCanonicalTurnTargets();
     if (Selected.IsEmpty() && Body->HasTargetHudProjectionForHud()) Selected.Add(Body->GetTargetHudProjectionForHud().TargetEntityId);
+    // BuildAction deliberately leaves the execution ID empty. The World
+    // validator requires a well-formed ID even for a read-only proposal, so
+    // use a local probe only. Never stamp it on a control or a real command.
+    // BeginNativeAction still allocates the independent live cast identity.
+    const FOGEntityId WorldProbe=WorldMode && Own?FOGEntityId::NewId():FOGEntityId();
     for (const auto& Command:Set.Commands)
     {
         FOGResolvedCombatAction Proposal,Expanded; Command.BuildAction(*Source,Selected,Proposal);
@@ -1288,6 +1293,7 @@ void UOGNativeBattleWidget::Refresh()
         if (WorldMode)
         {
             const auto* Timing=Battle->FindWorldAbility(*Source,Command.SkillId);
+            Proposal.ActionId=WorldProbe;
             Enabled=Own && Timing && Battle->CanBeginWorldAbility(Proposal,Reason);
             Expanded=Proposal;
             if (!Timing) Reason=TEXT("This ability is unavailable here.");
