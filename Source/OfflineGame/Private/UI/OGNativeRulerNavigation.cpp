@@ -38,6 +38,7 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     OpenIdentityStableId={};
     InspectedManifestation={};
     ResetRosterView();
+    ResetTechniqueReview();
     RecordsSection=-1;
     ResetVersionChoices();
     LastUiError.Reset();
@@ -88,6 +89,7 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
             const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
             Key+=TEXT("/identity/")+Identity.IdentityId.ToString()+TEXT("/manifestation/")+
                 ViewedManifestation(Identity).ToString()+TEXT("/section/")+LexToString(CharacterSection);
+            if (CharacterSection==1) Key+=TechniquePageKey();
             if (CharacterSection==4)
             {
                 Key+=TEXT("/forms/")+LexToString(VersionPage);
@@ -221,7 +223,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     }
     if (Destination==EOGRulerPrimaryDestination::Characters)
     {
-        if (bDevelopmentCommandInFlight || bChangingVersion) return;
+        if (bDevelopmentCommandInFlight || bChangingVersion || bApplyingTechniques) return;
+        if (TechniqueSheet.IsValid()) { InvokeAction(TEXT("techniques/back")); return; }
         if (PendingVersion.IsValid()) { InvokeAction(TEXT("version/cancel")); return; }
         if (bTurnFormationOpen)
         { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }

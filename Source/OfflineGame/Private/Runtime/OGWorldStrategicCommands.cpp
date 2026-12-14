@@ -227,6 +227,12 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     }
     if (Command.Action==EOGWorldStrategicAction::CharacterSkillSelection)
     {
+        const bool bReviewed=Command.Operation==TEXT("reviewed_skill_selection") || Payload->HasField(TEXT("selection_review_witness"));
+        FString Witness;
+        if (bReviewed && (Command.Operation!=TEXT("reviewed_skill_selection") ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error) ||
+            !Payload->TryGetStringField(TEXT("selection_review_witness"),Witness) || Witness.IsEmpty()))
+        { if (Error.IsEmpty()) Error=TEXT("A player skill command requires its displayed kit review."); return false; }
         FOGCharacterSkillSelectionRequest Request; Request.ActorId=Ruler; Request.SubjectId=Command.SubjectId;
         Request.RequestId=Command.RequestId; const TSharedPtr<FJsonObject>* Selections=nullptr;
         if (!Payload->TryGetObjectField(TEXT("selections"),Selections))
@@ -241,10 +247,30 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         return ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor&,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Request.SubjectId,Observed,true,Failure)) return false;
+            FOGCharacterSkillSelectionService Skills(Store,Host,KitBoundary);
+            if (bReviewed)
+            {
+                // The native clock has now advanced. A former selection, a
+                // changed Version, or different equipment may invalidate it.
+                FOGPlayerTechniqueReview Current;
+                if (!Skills.ReadPlayerReview(Ruler,Request.SubjectId,Observed,Current,Failure) ||
+                    Current.Witness!=Witness)
+                { if (Failure.IsEmpty()) Failure=TEXT("The displayed technique choices changed."); return false; }
+                for (const auto& IntentRow:Request.Selections)
+                {
+                    const auto* Choice=Current.Choices.FindByPredicate([&](const auto& Row)
+                        { return Row.SkillId==IntentRow.Key; });
+                    if (!Choice || !Choice->bSelectable || Choice->bSelected==IntentRow.Value)
+                    { Failure=TEXT("Only changed, player-selectable learned techniques may be applied."); return false; }
+                }
+            }
             bool Applied=false;
-            if (!FOGCharacterSkillSelectionService(Store,Host,KitBoundary).Execute(Request,Observed,Applied,Failure)) return false;
+            if (!Skills.Execute(Request,Observed,Applied,Failure)) return false;
             bool Exists=false; FOGWorldEvent Selection;
             if (!Store.TryReadWorldEvent(Request.RequestId,Exists,Selection,Failure) || !Exists) return false;
+            if (bReviewed && (!Applied || Selection.PrimaryEntity!=Request.SubjectId ||
+                Selection.EventType!=TEXT("character.skill_selection_changed")))
+            { Failure=TEXT("The reviewed technique command did not produce its matching event."); return false; }
             Out.EntityId=Request.SubjectId; Out.ReceiptId=ReceiptId; Out.StateJson=Selection.PayloadJson;
             auto Result=MakeShared<FJsonObject>(); Result->SetObjectField(TEXT("intent"),Intent);
             Result->SetStringField(TEXT("request_fingerprint"),Fingerprint);

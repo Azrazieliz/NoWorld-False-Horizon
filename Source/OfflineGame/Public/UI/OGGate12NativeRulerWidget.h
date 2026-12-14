@@ -27,6 +27,7 @@
 class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
 struct FOGCharacterVersionReview;
+struct FOGPlayerTechniqueSheet;
 struct FOGSemanticCaptionProjection;
 class FOGDeliveryApplicationReview;
 
@@ -200,6 +201,18 @@ private:
     UPROPERTY(Transient) TObjectPtr<UEditableTextBox> ManifestationLabelEditor;
     void BuildCharacterSections(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
     void BuildCharacterSkillRows();
+    void BuildTechniqueKit(UVerticalBox& Parent,const FOGRosterIdentityViewModel& Identity,
+        const FOGRosterManifestationViewModel& Copy,bool bControllable);
+    void ResetTechniqueReview();
+    void InterruptTechniqueReview();
+    FString TechniquePageKey() const;
+    bool BuildTechniqueEditor(const FOGRosterIdentityViewModel& Identity);
+    bool HandleTechniqueAction(const FString& Action);
+    TSharedPtr<FOGPlayerTechniqueSheet> TechniqueSheet;
+    FOGEntityId TechniqueFeedbackCopy;
+    FString TechniqueFeedback;
+    FDelegateHandle TechniqueBackgroundHandle;
+    bool bApplyingTechniques=false,bTechniqueInterrupted=false;
     void BuildCharacterComparison(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
     bool HandleCharacterSectionAction(const FString& Action);
     void BuildVersionChoices(UVerticalBox& Parent,const FOGRosterIdentityViewModel& Identity,

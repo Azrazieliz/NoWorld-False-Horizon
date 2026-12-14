@@ -200,6 +200,9 @@ FOGOptionalPackageHost* UOGGate12NativeRulerWidget::GetVisualPackageHost() const
 void UOGGate12NativeRulerWidget::NativeConstruct()
 {
     Super::NativeConstruct();
+    if (!TechniqueBackgroundHandle.IsValid())
+        TechniqueBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
+            this,&UOGGate12NativeRulerWidget::InterruptTechniqueReview);
     if (!VersionBackgroundHandle.IsValid())
         VersionBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
             this,&UOGGate12NativeRulerWidget::InterruptVersionReview);
@@ -234,6 +237,9 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
     bAcceptsRulerInput=false;
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(TechniqueBackgroundHandle);
+    TechniqueBackgroundHandle.Reset();
+    ResetTechniqueReview();
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(VersionBackgroundHandle);
     VersionBackgroundHandle.Reset();
     ResetVersionChoices();
@@ -265,6 +271,11 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    if (bTechniqueInterrupted && !bApplyingTechniques)
+    {
+        bTechniqueInterrupted=false;
+        BuildCurrentPage();
+    }
     if (bVersionInterrupted && !bChangingVersion)
     {
         bVersionInterrupted=false;
@@ -743,6 +754,7 @@ void UOGGate12NativeRulerWidget::BuildNav()
 
 void UOGGate12NativeRulerWidget::RefreshFromCanonical()
 {
+    ResetTechniqueReview();
     ResetVersionChoices();
     CharacterSectionManifestation=FOGEntityId();
     ComparedManifestation=FOGEntityId();
@@ -807,6 +819,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         // A rebind can discard an unavailable copy, territory or journal entry.
         // Store the page actually rendered, not the pre-refresh selection.
         CurrentPageKey=NavigationKey();
+        if (NavigationBar) NavigationBar->SetIsEnabled(!TechniqueSheet.IsValid());
         bRestorePageScroll=true;
         bAcceptsRulerInput=true;
         if (bOwnedChildFocus && IsInViewport())
@@ -860,6 +873,9 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     }
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters ||
+        !Session->OwnedRoster.IsValidIndex(OpenIdentityIndex) || CharacterSection!=1 || bInventoryOpen || bTurnFormationOpen)
+        ResetTechniqueReview();
     if (!Session || !Session->IsBoundToStoredRuler() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters ||
         !Session->OwnedRoster.IsValidIndex(OpenIdentityIndex) || CharacterSection!=4 || bInventoryOpen || bTurnFormationOpen)
         ResetVersionChoices();
@@ -1930,7 +1946,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         return;
     }
     const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
-    if (BuildVersionReview(Identity)) return;
+    if (BuildTechniqueEditor(Identity) || BuildVersionReview(Identity)) return;
     AddAction(Content,SourceRecordAction.IsEmpty()?TEXT("BACK TO ROSTER"):TEXT("BACK TO RECORD"),TEXT("back"));
     AddMessage(Content,
         Identity.DisplayNameKey.IsEmpty()
@@ -2028,9 +2044,9 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
 
 void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
 {
-    if (bChangingVersion) return;
+    if (bChangingVersion || bApplyingTechniques) return;
     SavePageScroll();
-    if (HandleVersionAction(Action)) return;
+    if (HandleTechniqueAction(Action) || HandleVersionAction(Action)) return;
     if (Action==TEXT("refresh-session")) { RefreshFromCanonical(); return; }
     if (HandleRosterControl(Action) || HandleManifestationManagement(Action) || HandleCharacterSectionAction(Action)) return;
     PlayerActionContext = Action==TEXT("world") ? FName(TEXT("world")) :

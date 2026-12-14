@@ -1,6 +1,8 @@
 #include "Progression/OGCharacterSkillSelectionService.h"
 #include "OGCharacterAdvancementInternal.h"
 #include "Characters/OGCharacterEffectiveKit.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
+#include "Misc/SecureHash.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatResourceDefinition.h"
@@ -86,6 +88,109 @@ bool FOGCharacterSkillSelectionService::ListChoices(const FOGEntityId& Actor,con
         }
         Out.Add(MoveTemp(Choice));
     }
+    return true;
+}
+
+bool FOGCharacterSkillSelectionService::ReadPlayerReview(const FOGEntityId& Actor,const FOGEntityId& Subject,
+    int64 Tick,FOGPlayerTechniqueReview& Out,FString& Error) const
+{
+    Out={}; Error.Reset();
+    bool Found=false;
+    FOGEntityId Local,Controlled;
+    FOGCharacterManifestationRecord Copy;
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!IsInGameThread() || !Library || !Actor.IsValid() || !Subject.IsValid() || Tick<0 ||
+        !FOGGate12LocalRulerBootstrap::TryLoad(Store,Found,Local,Error,&Controlled) || !Found ||
+        Local!=Actor || Controlled!=Subject ||
+        !FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(Store,Actor,{},Subject,Tick,Copy,Error) ||
+        Copy.OwningRulerId!=Actor)
+    {
+        if (Error.IsEmpty()) Error=TEXT("Technique review requires the current local Ruler and selected owned body.");
+        return false;
+    }
+
+    FOGPlayerTechniqueReview Review;
+    Review.Actor=Actor; Review.Subject=Subject; Review.Identity=Copy.IdentityId; Review.Version=Copy.ActiveVersionId;
+    Review.LibraryRevision=Library->GetRevision();
+    TArray<FOGCharacterSkillSelectionChoice> Sources;
+    FOGCharacterEffectiveKitProjection Kit;
+    if (!ListChoices(Actor,Subject,Tick,Sources,Error) ||
+        !FOGCharacterEffectiveKit::Resolve(Store,Subject,Copy.IdentityId,Copy.ActiveVersionId,Tick,Host,Kit,Error)) return false;
+    Review.Active=Kit.Skills.ActiveSkills;
+    Review.Passive=Kit.Skills.PassiveSkills;
+    Review.Ultimates=Kit.Skills.GetUltimateSkills();
+
+    // Do not store a second kit. Compare the effective-kit service's own
+    // retained source evidence, omitting only the advancing observation time.
+    // The fingerprint detects review drift, never grants selection authority.
+    TSharedPtr<FJsonObject> Evidence;
+    FString Observed;
+    if (!Read(Kit.AuthorityJson,Evidence,Error) ||
+        !Evidence->TryGetStringField(TEXT("world_tick_exact"),Observed) || Observed!=LexToString(Tick))
+    { Error=TEXT("The current kit has no matching observation."); return false; }
+    Evidence->RemoveField(TEXT("world_tick_exact"));
+    Evidence->SetStringField(TEXT("actor"),Actor.ToString());
+    Evidence->SetStringField(TEXT("build_name"),Copy.BuildLabel);
+    Evidence->SetStringField(TEXT("source_revision"),LexToString(Review.LibraryRevision));
+    auto BindRole=[&](const TCHAR* Field,const TArray<FOGContentId>& Ordered)
+    {
+        TArray<TSharedPtr<FJsonValue>> Ids;
+        for (const auto& Skill:Ordered) Ids.Add(MakeShared<FJsonValueString>(Skill.ToString()));
+        Evidence->SetArrayField(Field,Ids);
+    };
+    BindRole(TEXT("active"),Review.Active);
+    BindRole(TEXT("passive"),Review.Passive);
+    BindRole(TEXT("ultimates"),Review.Ultimates);
+    TArray<TSharedPtr<FJsonValue>> Options;
+    TSet<FOGContentId> Learned;
+    for (const auto& Source:Sources)
+    {
+        FOGPlayerTechniqueChoice Choice;
+        Choice.SkillId=Source.SkillId; Choice.LearnedState=Source.LearnedState;
+        Choice.bInvented=Source.bSynthesized;
+        FOGEntityId Receipt;
+        if (Source.bSynthesized)
+        {
+            const auto& Item=Source.Synthesized;
+            Choice.NativeId=Item.GetSkillId(); Choice.Role=Item.Role; Choice.Replaces=Item.ReplacesSkillId;
+            Choice.bSelected=Item.bSelected; Choice.bSelectable=Item.bOwnerSelectable;
+            Choice.InventedName=Item.DisplayName; Choice.InventedDescription=Item.Description;
+            Receipt=Item.ReceiptId;
+        }
+        else
+        {
+            const auto& Item=Source.Integration;
+            Choice.NativeId=Item.Definition.Id; Choice.Role=Item.Role; Choice.Replaces=Item.ReplacesSkillId;
+            Choice.bSelected=Item.bSelected; Choice.bSelectable=Item.bOwnerSelectable;
+            Receipt=Item.SourceReceiptId;
+        }
+        if (!Choice.SkillId.IsValid() || !Choice.NativeId.IsValid() || !Receipt.IsValid() ||
+            Learned.Contains(Choice.SkillId))
+        { Error=TEXT("A learned option is not bound to one exact issued skill."); return false; }
+        Learned.Add(Choice.SkillId);
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("skill"),Choice.SkillId.ToString());
+        Row->SetStringField(TEXT("native"),Choice.NativeId.ToString());
+        Row->SetStringField(TEXT("state"),Choice.LearnedState.ToString());
+        Row->SetStringField(TEXT("role"),Choice.Role.ToString());
+        Row->SetStringField(TEXT("replaces"),Choice.Replaces.ToString());
+        Row->SetStringField(TEXT("learning"),Receipt.ToString());
+        Row->SetBoolField(TEXT("selected"),Choice.bSelected);
+        Row->SetBoolField(TEXT("selectable"),Choice.bSelectable);
+        Row->SetBoolField(TEXT("invented"),Choice.bInvented);
+        Options.Add(MakeShared<FJsonValueObject>(Row));
+        Review.Choices.Add(MoveTemp(Choice));
+    }
+    Evidence->SetArrayField(TEXT("options"),Options);
+    if (UOGDefinitionLibrary::Get()!=Library || Library->GetRevision()!=Review.LibraryRevision)
+    { Error=TEXT("Technique sources changed while reading the current kit."); return false; }
+    const FString Json=Write(Evidence);
+    if (Json.IsEmpty()) { Error=TEXT("Could not retain the current kit evidence."); return false; }
+    const FTCHARToUTF8 Bytes(*Json);
+    uint8 Digest[20];
+    FSHA1::HashBuffer(Bytes.Get(),Bytes.Length(),Digest);
+    Review.Witness=BytesToHex(Digest,20).ToLower();
+    Out=MoveTemp(Review);
     return true;
 }
 

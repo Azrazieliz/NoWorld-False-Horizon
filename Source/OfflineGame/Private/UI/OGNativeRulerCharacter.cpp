@@ -202,6 +202,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     }
     else if (CharacterSection==1)
     {
+        BuildTechniqueKit(*Parent,Identity,Selected,bSelectable && bControlled);
         AddMessage(Parent,TEXT("WORLD FANTASM"),22,CharacterAccent);
         AddMessage(Parent,Detail.WorldFantasmGradeId.IsValid()?ContentCaption(TEXT("world_fantasm"),Detail.WorldFantasmGradeId,TEXT("Unlocked World Fantasm")):
             FString(TEXT("No World Fantasm is recorded for this Manifestation.")),18,CharacterInk);
