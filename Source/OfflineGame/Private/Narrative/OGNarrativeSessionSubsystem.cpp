@@ -579,7 +579,8 @@ bool UOGNarrativeSessionSubsystem::ConfirmReview(const FString& Token, const FOG
     if (!Runtime) { Error=TEXT("The canonical narrative gameplay runtime is unavailable."); return false; }
     if (!Runtime->ExecuteGameplayAction([&](int64 Tick,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
     {
-        return FOGNarrativeService(*Store).Apply(Catalog,ReviewedCommand,Token,RequestId,Tick,
+        return FOGNarrativeService(*Store).ApplyResolved(FOGNarrativeService::EOrigin::NativeReview,
+            Catalog,ReviewedCommand,Token,RequestId,Tick,
             bAlreadyApplied,Failure,Effects,Core->GetCanonicalClockRuntime());
     },Error)) return false;
     ClearReview();

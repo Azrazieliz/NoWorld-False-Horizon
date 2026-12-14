@@ -435,7 +435,7 @@ bool FOGNarrativeService::AdvanceLifecycle(const FOGEntityId& Id,int64 Tick,bool
                 else
                 {
                     bool Already=false;
-                    if (!Apply(Catalog,Progress,ProgressQuote.ConfirmationToken,AttemptId(Id,Progress,Tick,Attempt,ProgressQuote.ConfirmationToken),
+                    if (!ApplyResolved(EOrigin::World,Catalog,Progress,ProgressQuote.ConfirmationToken,AttemptId(Id,Progress,Tick,Attempt,ProgressQuote.ConfirmationToken),
                         Tick,Already,Error,Gameplay,Clock)) return false;
                     Changed=!Already;
                 }
@@ -482,7 +482,7 @@ bool FOGNarrativeService::AdvanceLifecycle(const FOGEntityId& Id,int64 Tick,bool
                 Outcome->SetStringField(TEXT("next_due_world_tick_exact"),LexToString(Tick)); OutcomeJson=Write(Outcome); return true;
             }
             bool Already=false; const auto ReceiptId=AttemptId(Id,Command,Tick,Attempt,Quote.ConfirmationToken);
-            if (!Apply(Catalog,Command,Quote.ConfirmationToken,ReceiptId,Tick,Already,Error,Gameplay,Clock,&Blocked))
+            if (!ApplyResolved(EOrigin::World,Catalog,Command,Quote.ConfirmationToken,ReceiptId,Tick,Already,Error,Gameplay,Clock,&Blocked))
             {
                 if (!Blocked) return false;
                 Reason=Error; Error.Reset();

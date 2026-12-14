@@ -583,6 +583,8 @@ def common_functions():
         operational_inference=call("nw.operational-reason", var("context")),
         qualification=call("nw.current-inquiries", var("context")),
         actual_player_commands=get(var("context"), "/authorship_memory/command_options", {"complete": True, "options": []}),
+        settled_player_decision=get(var("context"), "/authorship_memory/player_decision", {}),
+        personally_witnessed_consequence=get(var("context"), "/cause/own_witnessed_facts", {}),
         last_execution_evaluation=get(var("context"), "/last_evaluation", {}),
         canonical_execution_performed=const(False),
         current_scope_complete=and_(get(var("context"), "/context_complete"), get(var("context"), "/world_context_complete", True)),

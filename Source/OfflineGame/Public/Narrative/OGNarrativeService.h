@@ -389,6 +389,15 @@ public:
         FOGNarrativeConversationView& Out, FString& Error) const;
 
 private:
+    friend class UOGNarrativeSessionSubsystem;
+    friend class FOGNarrativeAuthorshipService;
+    // Attribution is supplied by the actual command entry point only. It
+    // neither changes the approved command nor grants permission to apply it.
+    enum class EOrigin : uint8 { Unattributed, NativeReview, AuthoredChoice, World };
+    bool ApplyResolved(EOrigin Origin,const FOGNarrativeCatalog& Catalog,const FOGNarrativeCommand& Command,
+        const FString& ConfirmationToken,const FOGEntityId& RequestId,int64 WorldTick,
+        bool& bAlreadyApplied,FString& Error,const FOGWorldStrategicEffectExecutor& Effects,
+        FOGCanonicalClockRuntime* Clock,bool* bGameplayBlocked=nullptr);
     bool ConfigureLifecycle(const FOGNarrativeCatalog& Catalog,const FOGNarrativeCommand& Command,
         const FOGEntityId& Receipt,int64 Tick,int64 Sequence,FString& Error);
     IOGWorldStore& Store;

@@ -355,11 +355,14 @@ bool FOGNarrativeAuthorshipService::ReadChoiceSelection(const FOGEntityId& Docum
         State->GetStringField(TEXT("command_id"))!=Selected->GetStringField(TEXT("command_id"))) return false;
     if (!Store.TryReadWorldEvent(Id(State,TEXT("command_request_id")),Found,CommandReceipt,Error)) return false;
     FObject CommandPayload; FOGNarrativeCommand Command;
+    FString Origin;
     if (!Found || CommandReceipt.EventType!=OGNarrative::NarrativeReceiptType || CommandReceipt.PrimaryEntity!=Viewer ||
         CommandReceipt.EventId!=Id(State,TEXT("command_request_id")) || CommandReceipt.WorldTick!=Receipt.WorldTick ||
         !OGNarrativeCausality::Precedes(Store,Authorship,CommandReceipt,Error) ||
         !OGNarrativeCausality::Precedes(Store,CommandReceipt,Receipt,Error) ||
         !Parse(CommandReceipt.PayloadJson,CommandPayload,Error) ||
+        (CommandPayload->HasField(TEXT("command_origin")) && (!CommandPayload->TryGetStringField(TEXT("command_origin"),Origin) ||
+            Origin!=TEXT("authored_choice"))) ||
         !ReadCommand(Selected->GetObjectField(TEXT("command")),Command,Error) ||
         CommandPayload->GetStringField(TEXT("command_hash"))!=OGNarrative::CommandHash(Command) ||
         CommandPayload->GetStringField(TEXT("confirmation_token"))!=State->GetStringField(TEXT("native_confirmation_token")) ||
@@ -415,7 +418,8 @@ bool FOGNarrativeAuthorshipService::ApplyChoice(const FOGEntityId& DocumentId,co
     if (!Store.TryReadWorldEvent(RequestId,Existing,Previous,Error)) return false;
     if (Existing)
     { Error=TEXT("The selected request identity already belongs to another canonical action."); return false; }
-    if (!FOGNarrativeService(Store).Apply(Catalog,Command,Review.Preview.ConfirmationToken,RequestId,Tick,AlreadyApplied,Error,Effects,Clock)) return false;
+    if (!FOGNarrativeService(Store).ApplyResolved(FOGNarrativeService::EOrigin::AuthoredChoice,
+        Catalog,Command,Review.Preview.ConfirmationToken,RequestId,Tick,AlreadyApplied,Error,Effects,Clock)) return false;
     if (Consumer && !Consumer->ValidateResidency(Error)) return false;
     const auto Id=SelectionId(DocumentId,Actual.RulerId,LineId); auto Body=MakeShared<FJsonObject>();
     Body->SetStringField(TEXT("schema"),TEXT("noworld.authored-choice-selection.v1")); Body->SetStringField(TEXT("document_id"),DocumentId.ToString());
@@ -428,23 +432,119 @@ bool FOGNarrativeAuthorshipService::ApplyChoice(const FOGEntityId& DocumentId,co
     Receipt.bChronicleEligible=false;
     return Store.UpsertEntity(Id,TEXT("narrative_choice_selection"),Tick,Receipt.PayloadJson,Error) && Store.AppendWorldEvent(Receipt,Error);
 }
+namespace
+{
+void AppendCommittedOutcomes(const FObject& Result,const FObject& Out)
+{
+    auto Outcomes=MakeShared<FJsonObject>();
+    for (const TCHAR* Key:{TEXT("execution_context"),TEXT("resources"),TEXT("branch_changes"),
+        TEXT("dialogue_result_node_id"),TEXT("dialogue_result_terminal"),TEXT("dialogue_interrupted"),
+        TEXT("quest_outcome_id"),TEXT("quest_outcome_state"),TEXT("completed_quest_subject_id"),
+        TEXT("outcome_summary"),TEXT("settled_quest_status"),TEXT("settled_objective_credits"),
+        TEXT("witnessed_facts"),TEXT("language_teaching"),TEXT("individual_origins"),
+        TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes")})
+        if (Result->HasField(Key)) Outcomes->SetField(Key,Result->TryGetField(Key));
+    Out->SetObjectField(TEXT("committed_outcomes"),Outcomes);
+}
+
+bool ReviewedDecision(IOGWorldStore& Store,const FOGWorldEvent& Receipt,FObject& Out,FString& Error)
+{
+    FObject Result; FString Origin;
+    if (!Parse(Receipt.PayloadJson,Result,Error)) return false;
+    if (!Result->TryGetStringField(TEXT("command_origin"),Origin) || Origin!=TEXT("native_review"))
+        return true; // legacy/unattributed, automatic and line-authored decisions have distinct paths
+    const auto Invalid=[&]()
+    { if (Error.IsEmpty()) Error=TEXT("The saved native decision lost its exact command or consequence."); return false; };
+    const FObject* Roles=nullptr;
+    FString Schema,Hash,Token,KindValue,Source; bool Applied=false;
+    FOGNarrativeCommand Command;
+    if (Receipt.WorldTick<0 || !Receipt.PrimaryEntity.IsValid() ||
+        !Result->TryGetStringField(TEXT("schema"),Schema) || Schema!=OGNarrative::NarrativeCommandReceiptSchema ||
+        !Result->TryGetStringField(TEXT("command_hash"),Hash) ||
+        !Result->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty() ||
+        !Result->TryGetStringField(TEXT("definition_hash"),Source) || Source.IsEmpty() ||
+        !Result->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied ||
+        !Result->TryGetObjectField(TEXT("execution_context"),Roles) || !Roles ||
+        !Result->TryGetStringField(TEXT("kind"),KindValue) ||
+        !Result->TryGetStringField(TEXT("content_id"),Command.ContentId.Value) || !Command.ContentId.IsValid() ||
+        !Result->TryGetStringField(TEXT("choice_id"),Command.ChoiceId.Value)) return Invalid();
+    FString Name;
+    for (const TCHAR* Label:{TEXT("accept_quest"),TEXT("advance_quest"),TEXT("complete_quest"),
+        TEXT("start_dialogue"),TEXT("choose_dialogue"),TEXT("resolve_quest_outcome"),TEXT("abandon_quest")})
+    {
+        EOGNarrativeCommand Candidate;
+        if (FCString::Strcmp(Label,TEXT("advance_quest"))==0) Candidate=EOGNarrativeCommand::AdvanceQuest;
+        else if (!Kind(Label,Candidate)) continue;
+        if (KindValue==LexToString(static_cast<int32>(Candidate)))
+        { Command.Kind=Candidate; Name=Label; break; }
+    }
+    const bool ChoiceRequired=Command.Kind==EOGNarrativeCommand::ChooseDialogue ||
+        Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome;
+    if (Name.IsEmpty() || (ChoiceRequired?!Command.ChoiceId.IsValid():!Command.ChoiceId.IsEmpty())) return Invalid();
+    const auto Bind=[&](const TCHAR* Key,FOGEntityId& Value)
+    {
+        FString Raw;
+        return (*Roles)->TryGetStringField(Key,Raw) && FGuid::Parse(Raw,Value.Value) &&
+            Raw.Equals(Value.ToString(),ESearchCase::CaseSensitive);
+    };
+    auto& C=Command.Context;
+    if (!Bind(TEXT("ruler_id"),C.RulerId) || C.RulerId!=Receipt.PrimaryEntity ||
+        !Bind(TEXT("interactor_id"),C.InteractorEntityId) || !Bind(TEXT("subject_id"),C.SubjectId) ||
+        !Bind(TEXT("location_id"),C.LocationId) || (C.SubjectId.IsValid() && !Receipt.RelatedEntities.Contains(C.SubjectId)) ||
+        (C.InteractorEntityId.IsValid() && C.InteractorEntityId!=C.RulerId &&
+            !Receipt.RelatedEntities.Contains(C.InteractorEntityId))) return Invalid();
+    if (Command.Kind==EOGNarrativeCommand::AdvanceQuest)
+    {
+        const FValues* Rows=nullptr;
+        if (!Result->TryGetArrayField(TEXT("submitted_evidence"),Rows) || !Rows || Rows->IsEmpty() || Rows->Num()>256) return Invalid();
+        for (const auto& Row:*Rows)
+        {
+            FOGEntityId Event; FString Serialized;
+            if (!Row || Row->Type!=EJson::String || !Row->TryGetString(Serialized) ||
+                !FGuid::Parse(Serialized,Event.Value) || !Event.IsValid() || Command.EvidenceEventIds.Contains(Event)) return Invalid();
+            FOGWorldEvent Actual; bool Found=false;
+            if (!Store.TryReadWorldEvent(Event,Found,Actual,Error)) return false;
+            if (!Found || Actual.EventId!=Event || !OGNarrativeCausality::Precedes(Store,Actual,Receipt,Error)) return Invalid();
+            Command.EvidenceEventIds.Add(Event);
+        }
+    }
+    else if (Result->HasField(TEXT("submitted_evidence"))) return Invalid();
+    if (!Hash.Equals(OGNarrative::CommandHash(Command),ESearchCase::CaseSensitive)) return Invalid();
+    Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("command_receipt"),Receipt.EventId.ToString());
+    Out->SetStringField(TEXT("command_origin"),Origin);
+    Out->SetStringField(TEXT("command_kind"),Name);
+    Out->SetStringField(TEXT("world_tick"),LexToString(Receipt.WorldTick));
+    Out->SetStringField(TEXT("viewer_id"),C.RulerId.ToString());
+    Out->SetStringField(TEXT("content_id"),Command.ContentId.Value);
+    Out->SetStringField(TEXT("definition_hash"),Source);
+    if (ChoiceRequired) Out->SetStringField(TEXT("choice_id"),Command.ChoiceId.Value);
+    for (const TCHAR* Key:{TEXT("display_name"),TEXT("choice_text")})
+    {
+        FString Label;
+        if (Result->TryGetStringField(Key,Label) && !Label.IsEmpty()) Out->SetStringField(Key,Label);
+    }
+    AppendCommittedOutcomes(Result,Out);
+    return true;
+}
+}
 bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
     const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
 {
     Out.Reset();
     FString Type;
-    if (!C.Facts || !C.Facts->TryGetStringField(TEXT("source_event_type"),Type) ||
-        Type!=TEXT("narrative.authored_choice_selected")) return true;
+    if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor || !C.Facts ||
+        !C.Facts->TryGetStringField(TEXT("source_event_type"),Type) ||
+        (Type!=TEXT("narrative.authored_choice_selected") && FName(*Type)!=OGNarrative::NarrativeReceiptType)) return true;
     const auto Cause=Id(C.Facts,TEXT("source_event_id"));
     FOGWorldEvent Selection,Source,Consequence;
     bool Found=false;
     if (!Store.TryReadWorldEvent(Cause,Found,Selection,Error) || !Found ||
-        Selection.EventType!=TEXT("narrative.authored_choice_selected") || Selection.WorldTick>C.WorldTick) return false;
+        Selection.EventId!=Cause || Selection.EventType!=FName(*Type) || Selection.WorldTick<0 || Selection.WorldTick>C.WorldTick) return false;
     const auto Viewer=Selection.PrimaryEntity;
-    const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
-    // Reading the command as a player is not the same as learning it as a
-    // protagonist or witness. Only the private author receives the decision.
-    if (!Author || !Perspective.IsValid()) return true;
+    if (Selection.EventType==OGNarrative::NarrativeReceiptType)
+        return Viewer==Perspective?ReviewedDecision(Store,Selection,Out,Error):true;
+    if (!Perspective.IsValid()) return true;
     FObject Body,Passage,Actual,Result;
     if (!Parse(Selection.PayloadJson,Body,Error)) return false;
     const auto DocumentId=Id(Body,TEXT("document_id"));
@@ -459,8 +559,12 @@ bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinit
     if (!Store.TryReadWorldEvent(Request,Found,Consequence,Error) || !Found ||
         !Parse(Consequence.PayloadJson,Result,Error)) return false;
     bool Applied=false;
-    if (!Result->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied) return false;
+    FString Origin;
+    if (!Result->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied ||
+        (Result->HasField(TEXT("command_origin")) && (!Result->TryGetStringField(TEXT("command_origin"),Origin) ||
+            Origin!=TEXT("authored_choice")))) return false;
     Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("command_origin"),TEXT("authored_choice"));
     Out->SetStringField(TEXT("selection_receipt"),Cause.ToString());
     Out->SetStringField(TEXT("world_tick"),LexToString(Selection.WorldTick));
     Out->SetStringField(TEXT("viewer_id"),Viewer.ToString());
@@ -468,22 +572,9 @@ bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinit
     Out->SetStringField(TEXT("line_id"),Line);
     Out->SetStringField(TEXT("choice_id"),Selected);
     Out->SetStringField(TEXT("choice_text"),Actual->GetStringField(TEXT("text")));
-    if (Author)
-    {
-        Out->SetStringField(TEXT("command_receipt"),Request.ToString());
-        Out->SetStringField(TEXT("authorship_receipt"),Source.EventId.ToString());
-        Out->SetStringField(TEXT("command_kind"),Actual->GetObjectField(TEXT("command"))->GetStringField(TEXT("command_kind")));
-        // Read actual outcomes, not the command's prospective review. Never
-        // send another participant's observations or private branches into
-        // an individual's psychology invocation.
-        auto Outcomes=MakeShared<FJsonObject>();
-        for (const TCHAR* Key:{TEXT("execution_context"),TEXT("resources"),TEXT("branch_changes"),
-            TEXT("dialogue_result_node_id"),TEXT("dialogue_result_terminal"),TEXT("dialogue_interrupted"),
-            TEXT("quest_outcome_id"),TEXT("quest_outcome_state"),TEXT("completed_quest_subject_id"),
-            TEXT("witnessed_facts"),TEXT("language_teaching"),TEXT("individual_origins"),
-            TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes")})
-            if (Result->HasField(Key)) Outcomes->SetField(Key,Result->TryGetField(Key));
-        Out->SetObjectField(TEXT("committed_outcomes"),Outcomes);
-    }
+    Out->SetStringField(TEXT("command_receipt"),Request.ToString());
+    Out->SetStringField(TEXT("authorship_receipt"),Source.EventId.ToString());
+    Out->SetStringField(TEXT("command_kind"),Actual->GetObjectField(TEXT("command"))->GetStringField(TEXT("command_kind")));
+    AppendCommittedOutcomes(Result,Out);
     return true;
 }

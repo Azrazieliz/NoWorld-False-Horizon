@@ -1738,6 +1738,15 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     const FString& Token, const FOGEntityId& RequestId, int64 Tick, bool& Already, FString& Error,
     const FOGWorldStrategicEffectExecutor& Gameplay,FOGCanonicalClockRuntime* Clock,bool* GameplayBlocked)
 {
+    return ApplyResolved(EOrigin::Unattributed,Catalog,Command,Token,RequestId,Tick,Already,Error,Gameplay,Clock,GameplayBlocked);
+}
+
+bool FOGNarrativeService::ApplyResolved(EOrigin Origin,const FOGNarrativeCatalog& Catalog,const FOGNarrativeCommand& Command,
+    const FString& Token,const FOGEntityId& RequestId,int64 Tick,bool& Already,FString& Error,
+    const FOGWorldStrategicEffectExecutor& Gameplay,FOGCanonicalClockRuntime* Clock,bool* GameplayBlocked)
+{
+    const FString OriginName=Origin==EOrigin::NativeReview?TEXT("native_review"):
+        Origin==EOrigin::AuthoredChoice?TEXT("authored_choice"):Origin==EOrigin::World?TEXT("world"):TEXT("");
     if (GameplayBlocked) *GameplayBlocked=false;
     Already = false; Error.Reset();
     if (!Store.IsOpen() || !RequestId.IsValid() || !Command.Context.RulerId.IsValid() || Token.IsEmpty() || Tick < 0)
@@ -1748,11 +1757,14 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (Found)
     {
         const auto& C = Command.Context;
-        FObject Receipt; FString Schema, Kind, Content, Choice, Hash, Confirmed;
+        FObject Receipt; FString Schema, Kind, Content, Choice, Hash, Confirmed, RecordedOrigin;
         if (Existing.EventId != RequestId || Existing.EventType != NarrativeReceiptType ||
             Existing.WorldTick < 0 || Existing.WorldTick > Tick || Existing.PrimaryEntity != C.RulerId ||
             !ReadObject(Existing.PayloadJson,Receipt,Error) ||
             !String(Receipt,TEXT("schema"),Schema,TEXT("receipt"),Error) || !IsNarrativeReceiptSchema(Schema) ||
+            // A retry never reattributes an older or unclassified receipt.
+            (!OriginName.IsEmpty() && Receipt->HasField(TEXT("command_origin")) &&
+                (!Receipt->TryGetStringField(TEXT("command_origin"),RecordedOrigin) || RecordedOrigin!=OriginName)) ||
             // v1/v2 keep their command-hash proof without retroactively requiring the current role index.
             (Schema == NarrativeCommandReceiptSchema &&
                 ((C.SubjectId.IsValid() && !Existing.RelatedEntities.Contains(C.SubjectId)) ||
@@ -1910,6 +1922,33 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         if (!Save(Store,LedgerContext,TEXT("branches"),BranchContent,FOGEntityId(),Root,Tick,false,0,Error)) return false;
     }
     auto Receipt = MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),NarrativeCommandReceiptSchema);
+    if (!OriginName.IsEmpty()) Receipt->SetStringField(TEXT("command_origin"),OriginName);
+    if (!Command.EvidenceEventIds.IsEmpty())
+    {
+        // The command hash commits to the actual ordered evidence batch,
+        // not an unordered approximation of all previously credited events.
+        FArray Submitted;
+        for (const auto& Id:Command.EvidenceEventIds) Submitted.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Receipt->SetArrayField(TEXT("submitted_evidence"),MoveTemp(Submitted));
+    }
+    if (Q)
+    {
+        const auto& State=Quote.Quest;
+        const FString Status=State.bAbandoned?TEXT("abandoned"):State.bFailed?TEXT("failed"):
+            State.bResolvedByWorld?TEXT("world_resolved"):State.bCompleted?TEXT("completed"):TEXT("active");
+        Receipt->SetStringField(TEXT("settled_quest_status"),Status);
+        FArray Progress;
+        for (const auto& Objective:Q->Objectives)
+        {
+            const auto* Credited=State.CreditedEvents.Find(Objective.ObjectiveId);
+            if (!Credited) return Fail(Error,TEXT("quest"),TEXT("settled objective has no retained evidence set"));
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("objective_id"),Objective.ObjectiveId.Value);
+            Row->SetNumberField(TEXT("credited"),Credited->Num());
+            Progress.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Receipt->SetArrayField(TEXT("settled_objective_credits"),MoveTemp(Progress));
+    }
     // Remember only the authored labels visible when this decision committed.
     Receipt->SetStringField(TEXT("display_name"),Quote.DisplayName);
     if (AppliedChoice) Receipt->SetStringField(TEXT("choice_text"),AppliedChoice->Text);
