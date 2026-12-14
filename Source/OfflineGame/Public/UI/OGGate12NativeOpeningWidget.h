@@ -41,9 +41,13 @@ public:
 
     UFUNCTION()
     void DispatchNativeAction(FName Action);
+    void HandleBack();
+    bool AcceptsOpeningButton(const UOGGate12OpeningActionButton& Button) const;
 
 protected:
     virtual void NativeOnInitialized() override;
+    virtual void NativeConstruct() override;
+    virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
     virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 private:
@@ -54,6 +58,10 @@ private:
         TObjectPtr<UOGGate12OpeningActionButton>& OutButton);
     void AddAction(const FString& Caption, FName Action,
                    bool bEnabled, bool bPrimary=false);
+    uint64 MenuGeneration=0;
+    bool bDispatching=false;
+    bool bRestoreSafeFocus=false;
+    UPROPERTY(Transient) TObjectPtr<UOGGate12OpeningActionButton> DefaultAction;
     bool bHasRuler = false;
     bool bHasSave = false;
     bool bHasRecovery = false;
@@ -99,5 +107,6 @@ class OFFLINEGAME_API UOGGate12OpeningActionButton : public UButton
 public:
     UPROPERTY(Transient) TObjectPtr<UOGGate12NativeOpeningWidget> Opening;
     UPROPERTY() FName Action;
+    uint64 MenuGeneration=0;
     UFUNCTION() void InvokeOpeningAction();
 };

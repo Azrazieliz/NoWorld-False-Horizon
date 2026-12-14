@@ -1242,6 +1242,15 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGUrgentReportWidget> UrgentReportOverlay;
     /** Native editable opening: preserves existing Canvas events/saves. */
     void SynchronizeGate12NativeOpeningUMG(bool bShouldShow);
+    void ObserveSaveReviews();
+    void ReleaseSaveReviews();
+    void InvalidateSaveReviews();
+    void ForgetRestoreConfirmation();
+    bool ReadClearSubject(FOGEntityId& Ruler) const;
+    FOGEntityId ReviewedClearRuler;
+    TWeakObjectPtr<UOGGameCoreSubsystem> ReviewCore;
+    FDelegateHandle ReviewBackgroundHandle, ReviewDeactivateHandle, ReviewReleaseHandle;
+    FString OpeningFeedback;
 
     UFUNCTION()
     void OnGate12NativeOpeningAction(FName Action);

@@ -522,6 +522,9 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
 
 void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
+    ReleaseSaveReviews();
+    SynchronizeGate12NativeOpeningUMG(false);
+    SynchronizeGate12NativeRulerUMG(false);
     SynchronizeMobileSettingsOverlay(nullptr, false);
     MobileSettingsOverlay = nullptr;
     SynchronizeUrgentReportOverlay(false);

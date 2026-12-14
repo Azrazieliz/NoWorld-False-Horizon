@@ -1,6 +1,7 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "OGIndividualObservation.h"
+#include "OGIndividualProvenance.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -228,6 +229,98 @@ bool DeliveryMatches(const FOGWorldEvent& Delivery,const TSharedPtr<FJsonObject>
         (!Proof->HasField(TEXT("recipient_id")) || Id(Proof,TEXT("recipient_id"))==Recipient) &&
         (!Proof->HasField(TEXT("sender_id")) || Id(Proof,TEXT("sender_id"))==Sender) &&
         (!Proof->HasField(TEXT("carrier_id")) || Id(Proof,TEXT("carrier_id"))==Carrier);
+}
+// Keyset windows control resident work only. Every enrolled observer and
+// every outstanding transmission can still react to the same receipt.
+bool VisitKnowledgeRows(IOGWorldStore& Store,FName Kind,
+    TFunctionRef<bool(const FOGEntityId&,bool&)> Visit,FString& Error)
+{
+    FOGEntityId After;
+    for (;;)
+    {
+        TArray<FOGEntityId> Page; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(Kind,After,128,Page,Next,Error)) return false;
+        for (const auto& Row:Page)
+        {
+            bool More=true;
+            if (!Visit(Row,More)) return false;
+            if (!More) return true;
+        }
+        if (!Next.IsValid()) return true;
+        if (Page.IsEmpty() || Page.Last()!=Next || (After.IsValid() && Next.ToString()<=After.ToString()))
+        { Error=TEXT("Knowledge identity paging failed to advance."); return false; }
+        After=Next;
+    }
+}
+
+// Cache subscriptions within this receipt only. Never cache an observer's
+// perception or reuse authority across profile, content or clock changes.
+struct FProfileSubscriptions
+{
+    explicit FProfileSubscriptions(FName InType):Type(InType) {}
+    FName Type;
+    TMap<FOGContentId,bool> Observations,Consolidation;
+
+    template<class T> bool Select(const TSharedPtr<FJsonObject>& State,const TCHAR* Field,TMap<FOGContentId,bool>& Known,
+        TArray<FOGContentId>& Matches,FString& Error)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        if (!State->TryGetArrayField(Field,Items)) { Error=TEXT("Knowledge profile lost its enrolled rules."); return false; }
+        for (const auto& Item:*Items)
+        {
+            if (!Item || Item->Type!=EJson::String) { Error=TEXT("Invalid knowledge subscription."); return false; }
+            const FOGContentId IdOfRule(Item->AsString());
+            if (!Known.Contains(IdOfRule))
+            {
+                const auto* Rule=Definition<T>(IdOfRule,Error); if (!Rule) return false;
+                Known.Add(IdOfRule,Rule->SourceEventTypes.Contains(Type));
+            }
+            if (Known.FindChecked(IdOfRule)) Matches.Add(IdOfRule);
+        }
+        return true;
+    }
+    bool ReadRules(const TSharedPtr<FJsonObject>& State,TArray<FOGContentId>& Perceptions,bool& DirectReview,FString& Error)
+    {
+        TArray<FOGContentId> Triggers;
+        if (!Select<UOGKnowledgeObservationDefinition>(State,TEXT("observation_rules"),Observations,Perceptions,Error) ||
+            !Select<UOGSemanticMemoryOperationDefinition>(State,TEXT("consolidation_rules"),Consolidation,Triggers,Error)) return false;
+        DirectReview=!Triggers.IsEmpty(); return true;
+    }
+};
+bool ProfileMatches(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSharedPtr<FJsonObject>& State,
+    int64 Tick,FOGOptionalPackageHost* Host,FString& Error)
+{
+    FString Name; const auto Owner=Id(State,TEXT("owner_id"));
+    if (!Owner.IsValid() || !State->TryGetStringField(TEXT("definition_id"),Name) ||
+        Stable(TEXT("knowledge_profile:")+Owner.ToString()+TEXT(":")+Name)!=Runtime)
+    { Error=TEXT("Knowledge profile identity differs from its enrolled individual."); return false; }
+    auto* D=Definition<UOGKnowledgeProfileDefinition>(FOGContentId(Name),Error);
+    FOGWorldEvent Start; TSharedPtr<FJsonObject> Original,Actual;
+    if (!D || !Source(Store,Stable(TEXT("knowledge_profile_started:")+Runtime.ToString()),Tick,Start,Error) ||
+        !Parse(Start.PayloadJson,Original,Error) ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Actual,Error)) return false;
+    auto Matches=[&](const TSharedPtr<FJsonObject>& Saved)
+    {
+        int64 Interval=0,Created=0; const TSharedPtr<FJsonObject>* Recorded=nullptr;
+        FString Bound;
+        if (Id(Saved,TEXT("owner_id"))!=Owner || !Saved->TryGetStringField(TEXT("definition_id"),Bound) || Bound!=Name ||
+            !Integer(Saved,TEXT("review_interval"),Interval,Error) || Interval!=D->ReviewWorldTicks ||
+            !Integer(Saved,TEXT("created_tick"),Created,Error) || Created!=Start.WorldTick ||
+            !Saved->TryGetObjectField(TEXT("provenance"),Recorded) || !OGIndividualProvenance::Same(*Recorded,Actual)) return false;
+        auto Ordered=[&](const TCHAR* Field,const auto& Rules)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+            if (!Saved->TryGetArrayField(Field,Items) || Items->Num()!=Rules.Num()) return false;
+            for (int32 Index=0;Index<Items->Num();++Index)
+                if (!(*Items)[Index] || (*Items)[Index]->Type!=EJson::String || (*Items)[Index]->AsString()!=Rules[Index].ToString()) return false;
+            return true;
+        };
+        return Ordered(TEXT("observation_rules"),D->ObservationRules) && Ordered(TEXT("consolidation_rules"),D->ConsolidationRules);
+    };
+    if (Start.EventType!=TEXT("knowledge.profile_started") || Start.PrimaryEntity!=Owner ||
+        !Start.RelatedEntities.Contains(Runtime) || !Matches(Original) || !Matches(State))
+    { if (Error.IsEmpty()) Error=TEXT("Knowledge profile requires its original admitted observation and memory rules."); return false; }
+    return true;
 }
 bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOGEntityId& Owner,
     const FOGEntityId& Subject,const FOGEntityId& Claim,const FOGEntityId& Belief,int64 Tick,bool& Accessible,FString& Error)
@@ -544,7 +637,7 @@ bool FOGCharacterWorldStateService::BeginKnowledgeProfile(const FOGEntityId& Own
     OutRuntime=Stable(TEXT("knowledge_profile:")+Owner.ToString()+TEXT(":")+DefinitionId.ToString());
     bool Found=false; TSharedPtr<FJsonObject> State;
     if (!Read(Store,OutRuntime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
-    if (Found) return Tx.Commit();
+    if (Found) return ProfileMatches(Store,OutRuntime,State,Tick,Host,Error) && Tx.Commit();
     if (D->ReviewWorldTicks>MAX_int64-Tick) { Error=TEXT("Knowledge review exceeds canonical time."); return false; }
     State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("owner_id"),Owner.ToString());
     State->SetStringField(TEXT("definition_id"),DefinitionId.ToString());
@@ -567,40 +660,31 @@ bool FOGCharacterWorldStateService::BeginKnowledgeProfile(const FOGEntityId& Own
 
 bool FOGCharacterWorldStateService::WatchesKnowledgeEventType(FName EventType,bool& Watches,FString& Error) const
 {
-    Watches=false; TArray<FOGEntityId> Profiles,Transmissions;
-    if (!Store.ListEntityIdsByKind(TEXT("knowledge_runtime"),Profiles,Error) ||
-        !Store.ListEntityIdsByKind(TEXT("knowledge_transmission"),Transmissions,Error)) return false;
-    for (const auto& Runtime:Profiles)
+    Watches=false; FProfileSubscriptions Subscriptions(EventType);
+    if (EventType!=TEXT("knowledge.reviewed") && !VisitKnowledgeRows(Store,TEXT("knowledge_runtime"),[&](const FOGEntityId& Runtime,bool& More)
     {
         bool Found=false; TSharedPtr<FJsonObject> State;
         if (!Read(Store,Runtime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
-        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) continue;
-        for (const auto& Rule:State->GetArrayField(TEXT("observation_rules")))
-        {
-            const auto* D=Definition<UOGKnowledgeObservationDefinition>(FOGContentId(Rule->AsString()),Error);
-            if (!D) return false;
-            if (D->SourceEventTypes.Contains(EventType)) { Watches=true; return true; }
-        }
-        for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
-        {
-            const auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
-            if (!D) return false;
-            if (D->SourceEventTypes.Contains(EventType)) { Watches=true; return true; }
-        }
-    }
-    for (const auto& Transmission:Transmissions)
+        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) return true;
+        TArray<FOGContentId> Perceptions; bool DirectReview=false;
+        if (!Subscriptions.ReadRules(State,Perceptions,DirectReview,Error)) return false;
+        Watches=!Perceptions.IsEmpty() || DirectReview; More=!Watches;
+        return true;
+    },Error)) return false;
+    if (Watches) return true;
+    return VisitKnowledgeRows(Store,TEXT("knowledge_transmission"),[&](const FOGEntityId& Transmission,bool& More)
     {
         bool Found=false; TSharedPtr<FJsonObject> State;
         if (!Read(Store,Transmission,TEXT("knowledge_transmission"),Found,State,Error)) return false;
-        if (!Found) continue;
+        if (!Found) return true;
         const FString Status=State->GetStringField(TEXT("status"));
-        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) continue;
-        if (State->GetStringField(TEXT("delivery_receipt_type"))==EventType.ToString()) { Watches=true; return true; }
+        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) return true;
+        if (State->GetStringField(TEXT("delivery_receipt_type"))==EventType.ToString()) { Watches=true; More=false; return true; }
         const TArray<TSharedPtr<FJsonValue>>* Failures=nullptr;
         if (State->TryGetArrayField(TEXT("interruption_event_types"),Failures))
-            for (const auto& Failure:*Failures) if (Failure->AsString()==EventType.ToString()) { Watches=true; return true; }
-    }
-    return true;
+            for (const auto& Failure:*Failures) if (Failure->AsString()==EventType.ToString()) { Watches=true; More=false; return true; }
+        return true;
+    },Error);
 }
 
 bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& SourceId,int64 Tick,FString& Error,
@@ -608,30 +692,30 @@ bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& Sou
 {
     Transaction Tx(Store,Error); FOGWorldEvent Event;
     if (!Tx || !Source(Store,SourceId,Tick,Event,Error)) return false;
-    TArray<FOGEntityId> Profiles,Transmissions;
-    if (!Store.ListEntityIdsByKind(TEXT("knowledge_runtime"),Profiles,Error) ||
-        !Store.ListEntityIdsByKind(TEXT("knowledge_transmission"),Transmissions,Error)) return false;
-    for (const auto& Runtime:Profiles)
+    FProfileSubscriptions Subscriptions(Event.EventType); TSharedPtr<FJsonObject> Raw;
+    // A scheduled review is bookkeeping, not a new perception able to
+    // recursively trigger itself. Its authorized periodic rules run at due.
+    if (Event.EventType!=TEXT("knowledge.reviewed") && !VisitKnowledgeRows(Store,TEXT("knowledge_runtime"),[&](const FOGEntityId& Runtime,bool&)
     {
         bool Found=false; TSharedPtr<FJsonObject> State; int64 Created=0;
         if (!Read(Store,Runtime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
-        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) continue;
+        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) return true;
         if (!Integer(State,TEXT("created_tick"),Created,Error)) return false;
-        if (Event.WorldTick<Created) continue;
-        bool NewEvidence=false;
+        if (Event.WorldTick<Created) return true;
+        TArray<FOGContentId> Perceptions; bool DirectReview=false;
+        if (!Subscriptions.ReadRules(State,Perceptions,DirectReview,Error)) return false;
         const auto Owner=Id(State,TEXT("owner_id"));
-        for (const auto& Rule:State->GetArrayField(TEXT("observation_rules")))
+        bool NewEvidence=DirectReview && (Event.PrimaryEntity==Owner || Event.RelatedEntities.Contains(Owner));
+        if (Perceptions.IsEmpty() && !NewEvidence) return true;
+        TSharedPtr<FJsonObject> Visible;
+        if (!Raw && !Parse(Event.PayloadJson,Raw,Error)) return false;
+        if (!OGIndividualObservation::Project(Event,Owner,Raw,Visible)) return true;
+        if (!ProfileMatches(Store,Runtime,State,Tick,Host,Error)) return false;
+        for (const auto& Rule:Perceptions)
         {
             bool Changed=false;
-            if (!ObserveKnowledge(Owner,FOGContentId(Rule->AsString()),SourceId,Tick,Changed,Error,Host)) return false;
+            if (!ObserveKnowledge(Owner,Rule,SourceId,Tick,Changed,Error,Host)) return false;
             NewEvidence|=Changed;
-        }
-        for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
-        {
-            const auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
-            if (!D) return false;
-            NewEvidence|=D->SourceEventTypes.Contains(Event.EventType) &&
-                (Event.PrimaryEntity==Owner || Event.RelatedEntities.Contains(Owner));
         }
         if (NewEvidence && !State->GetArrayField(TEXT("consolidation_rules")).IsEmpty())
         {
@@ -640,14 +724,15 @@ bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& Sou
             State->SetStringField(TEXT("review_source_event_id"),SourceId.ToString());
             if (!Store.UpsertEntity(Runtime,TEXT("knowledge_runtime"),Tick,Json(State),Error)) return false;
         }
-    }
-    for (const auto& Transmission:Transmissions)
+        return true;
+    },Error)) return false;
+    if (!VisitKnowledgeRows(Store,TEXT("knowledge_transmission"),[&](const FOGEntityId& Transmission,bool&)
     {
         bool Found=false; TSharedPtr<FJsonObject> State; int64 Sent=0,Due=0,Sequence=0;
         if (!Read(Store,Transmission,TEXT("knowledge_transmission"),Found,State,Error)) return false;
-        if (!Found) continue;
+        if (!Found) return true;
         const FString Status=State->GetStringField(TEXT("status"));
-        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) continue;
+        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) return true;
         if (!Integer(State,TEXT("created_tick"),Sent,Error) || !Integer(State,TEXT("earliest_delivery_tick"),Due,Error) ||
             !Integer(State,TEXT("sequence"),Sequence,Error)) return false;
         const auto Carrier=Id(State,TEXT("carrier_id"));
@@ -670,25 +755,28 @@ bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& Sou
             if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("interruption_predicate")),C,Interrupted,Error)) return false;
             if (Interrupted)
             {
+                if (Sequence<0 || Sequence==MAX_int64) { Error=TEXT("Knowledge transmission sequence exhausted."); return false; }
                 State->SetStringField(TEXT("status"),TEXT("interrupted")); State->SetStringField(TEXT("interruption_receipt_id"),SourceId.ToString());
                 State->SetStringField(TEXT("transmission_id"),Transmission.ToString());
                 Integer(State,TEXT("next_due_tick"),-1); Integer(State,TEXT("sequence"),Sequence+1); Integer(State,TEXT("updated_tick"),Tick);
                 if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error) ||
                     !Emit(Store,Stable(TEXT("knowledge_interrupted:")+Transmission.ToString()),TEXT("knowledge.communication_interrupted"),
                         Sender,Recipient,Tick,ChannelNotice(State,Transmission),Error)) return false;
-                continue;
+                return true;
             }
         }
-        if (Status!=TEXT("awaiting_delivery") || State->GetStringField(TEXT("delivery_receipt_type"))!=Event.EventType.ToString()) continue;
-        if (!Carries || Event.WorldTick<Sent || (Event.PrimaryEntity!=Recipient && !Event.RelatedEntities.Contains(Recipient))) continue;
+        if (Status!=TEXT("awaiting_delivery") || State->GetStringField(TEXT("delivery_receipt_type"))!=Event.EventType.ToString()) return true;
+        if (!Carries || Event.WorldTick<Sent || (Event.PrimaryEntity!=Recipient && !Event.RelatedEntities.Contains(Recipient))) return true;
         TSharedPtr<FJsonObject> Proof; if (!Parse(Event.PayloadJson,Proof,Error)) return false;
-        if (!DeliveryMatches(Event,Proof,Transmission,State,Sent)) continue;
+        if (!DeliveryMatches(Event,Proof,Transmission,State,Sent)) return true;
+        if (Sequence<0 || Sequence==MAX_int64) { Error=TEXT("Knowledge transmission sequence exhausted."); return false; }
         State->SetStringField(TEXT("delivery_receipt_id"),SourceId.ToString());
         Integer(State,TEXT("actual_delivery_tick"),Event.WorldTick);
         State->SetStringField(TEXT("status"),TEXT("in_transit")); Integer(State,TEXT("next_due_tick"),FMath::Max(Tick,Due));
         Integer(State,TEXT("sequence"),Sequence+1);
         if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error)) return false;
-    }
+        return true;
+    },Error)) return false;
     return Tx.Commit();
 }
 
@@ -1177,6 +1265,8 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeProfile(const FOGEntityId& R
         !Integer(State,TEXT("sequence"),Sequence,Error)) return false;
     if (State->GetStringField(TEXT("status"))!=TEXT("active") || Due<0) return Tx.Commit();
     if (Tick<Due) { Next=Due; return Tx.Commit(); }
+    if (Sequence<0 || Sequence==MAX_int64) { Error=TEXT("Knowledge review sequence exhausted."); return false; }
+    if (!ProfileMatches(Store,Runtime,State,Tick,Host,Error)) return false;
     const auto Owner=Id(State,TEXT("owner_id"));
     const auto ReviewId=Stable(TEXT("knowledge_review:")+Runtime.ToString()+TEXT(":")+LexToString(Sequence));
     auto Review=MakeShared<FJsonObject>(); Review->SetStringField(TEXT("profile_id"),Runtime.ToString());

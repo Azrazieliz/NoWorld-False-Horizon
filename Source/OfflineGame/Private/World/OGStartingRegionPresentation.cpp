@@ -6706,11 +6706,19 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
 
 void AOGWorldPresentationHud::OnGate12NativeOpeningAction(FName Action)
 {
+    if (FoundationSurface!=TEXT("opening") || bTerminalTransitionBusy) return;
+    if (OpeningPage==TEXT("confirm_clear") && Action!=TEXT("OG.Opening.ClearCancel") &&
+        Action!=TEXT("OG.Opening.ClearConfirm")) return;
+    if (OpeningPage==TEXT("confirm_terminal") && Action!=TEXT("OG.Opening.TerminalCancel") &&
+        Action!=TEXT("OG.Opening.TerminalConfirm")) return;
+    OpeningFeedback.Reset();
     if (HandleLifeOpeningAction(Action)) { LastNativeOpeningRefreshAtSeconds=-1000.0; return; }
     // Keep ONE authoritative action implementation: native Slate controls
     // dispatch to the existing canonical Canvas/World handler, including
     // the two-phase recovery-first world reset.
     NotifyHitBoxClick(Action);
+    if (FoundationSurface==TEXT("opening") && (Action==TEXT("OG.Opening.Continue") || Action==TEXT("OG.Opening.Ruler")))
+        OpeningFeedback=TEXT("Your World could not be opened safely. Try again or open Backups & Recovery.");
     LastNativeOpeningRefreshAtSeconds = -1000.0;
 }
 
@@ -6761,32 +6769,30 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
         FOGOpeningResumeValidation::HasLiveReadableWorld(
             Core->GetWorldStore(),
             FPaths::Combine(SaveRoot, TEXT("WorldState.db")));
-    TArray<FString> RecoveryFiles;
-    IFileManager::Get().FindFilesRecursive(
-        RecoveryFiles, *FPaths::Combine(SaveRoot, TEXT("Snapshots")),
-        TEXT("*.db"), true, false);
-    IFileManager::Get().FindFilesRecursive(
-        RecoveryFiles, *FPaths::Combine(SaveRoot, TEXT("MigrationRecovery")),
-        TEXT("*.db"), true, false);
-    TArray<FString> Imports;
-    IFileManager::Get().FindFilesRecursive(
-        Imports, *FPaths::Combine(SaveRoot, TEXT("Import")),
-        TEXT("*"), true, false);
+    // The title needs a hint, not a recurrent walk of the entire archive.
+    // Review and restore rely on the catalog or the exact completed picker.
+    const bool bHasCatalog=IFileManager::Get().FileExists(*FPaths::Combine(SaveRoot,TEXT("RecoveryCatalog.json")));
+    const bool bPicked=!PickedImportPath.IsEmpty() && FOGAndroidBackupDocumentBridge::HasCompletedImport(PickedImportPath);
     FOGPlayerProfileSettings Profile;
     FString ProfileError;
     FOGPlayerProfileSettingsService::Load(
         FOGPlayerProfileSettingsService::DefaultProfilePath(),
         Profile, ProfileError);
     Gate12NativeOpeningWidget->RefreshOpening(
-        bActualRuler, bHasWorld, !RecoveryFiles.IsEmpty(),
-        !Imports.IsEmpty(), Profile.bReducedMotion, OpeningPage);
-    Gate12NativeOpeningWidget->RefreshContinuity(LocalContinuityDescription,bTerminalLife,LifeTransitionFeedback);
+        bActualRuler, bHasWorld, bHasCatalog, bPicked, Profile.bReducedMotion, OpeningPage);
+    Gate12NativeOpeningWidget->RefreshContinuity(LocalContinuityDescription,bTerminalLife,
+        OpeningFeedback.IsEmpty()?LifeTransitionFeedback:OpeningFeedback);
     if (!Gate12NativeOpeningWidget->IsInViewport())
         Gate12NativeOpeningWidget->AddToViewport(50);
 }
 
 void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
 {
+    if (FoundationSurface!=Surface)
+    {
+        InvalidateSaveReviews();
+        OpeningFeedback.Reset();
+    }
     if (Surface != FName(TEXT("ruler")))
         SynchronizeGate12NativeRulerUMG(false);
     if (Surface != FName(TEXT("opening")))
@@ -9154,6 +9160,7 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedContextActor.Reset();
     bPresentedHarvest = false;
     PresentedPartyPawn.Reset();
+    ObserveSaveReviews();
     RefreshLifeContinuity();
 
     if (!Canvas)
@@ -9198,6 +9205,8 @@ void AOGWorldPresentationHud::DrawHUD()
                 Battle && Battle->GetState().Status == EOGTurnBattleStatus::Running)
                 CloseInteractionForCombat();
 
+    if (bSettingsOpen || bPauseOpen || bInteractionMenuOpen)
+        InvalidateSaveReviews();
     const bool bNativeOpeningVisible =
         bGate12NativeOpeningUMGEnabled && !bSettingsOpen && !bPauseOpen &&
         FoundationSurface == FName(TEXT("opening"));
@@ -10887,10 +10896,12 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         PlayerOwner
             ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn())
             : nullptr;
-    if (!Character)
-    {
-        return;
-    }
+    const bool bSaveAction=BoxName.ToString().StartsWith(TEXT("OG.Opening.")) ||
+        BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
+    if (!Character && (!bSaveAction || FoundationSurface==TEXT("world"))) return;
+    if (BoxName.ToString().StartsWith(TEXT("OG.Opening.")) && FoundationSurface!=TEXT("opening")) return;
+    if (OpeningPage==TEXT("confirm_terminal") && FoundationSurface==TEXT("opening")) return;
+    if (bTerminalLife && (BoxName==TEXT("OG.Opening.Ruler") || BoxName==TEXT("OG.Opening.Continue"))) return;
     // The only battle selection input is a real FOGTurnBattle roster index;
     // never synthesize a target actor or a standalone HP/turn resolver.
     if (FoundationSurface == TEXT("world") &&
@@ -10982,13 +10993,13 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         return;
     }
 
-    if (HandleFoundationDiagnosticClick(BoxName, Character))
+    if (Character && !bSaveAction && HandleFoundationDiagnosticClick(BoxName, Character))
     { Character->RefreshFoundationInputState(); return; }
-    Character->FindComponentByClass<UOGSemanticAudioRuntime>()->PlaySemanticEvent(TEXT("ui.activate"), Character->GetActorLocation());
-    if (BoxName.ToString().StartsWith(TEXT("OG.Turn.")) &&
-        Character->FindComponentByClass<UOGDiagnosticCombatComponent>()->IsInTurn())
+    if (auto* Audio=Character?Character->FindComponentByClass<UOGSemanticAudioRuntime>():nullptr)
+        Audio->PlaySemanticEvent(TEXT("ui.activate"),Character->GetActorLocation());
+    if (Character && BoxName.ToString().StartsWith(TEXT("OG.Turn.")))
     {
-        if (auto* Combat = Character->FindComponentByClass<UOGDiagnosticCombatComponent>())
+        if (auto* Combat=Character->FindComponentByClass<UOGDiagnosticCombatComponent>(); Combat && Combat->IsInTurn())
         {
             FString Error; bool bOk = false;
             if (BoxName == TEXT("OG.Turn.Return")) bOk = Combat->ReturnFromTurn(Error);
@@ -11006,6 +11017,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Opening.Clear")))
     {
+        FOGEntityId Subject;
+        InvalidateSaveReviews();
+        if (!ReadClearSubject(Subject))
+        {
+            OpeningFeedback=TEXT("This World could not be verified for clearing. Open Backups & Recovery instead.");
+            FoundationStatusMessage=OpeningFeedback;
+            return;
+        }
+        ReviewedClearRuler=Subject;
         OpeningPage = FName(TEXT("confirm_clear"));
         FoundationStatusMessage.Reset();
         return;
@@ -11013,6 +11033,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Opening.ClearCancel")))
     {
+        InvalidateSaveReviews();
         OpeningPage = FName(TEXT("main"));
         FoundationStatusMessage.Reset();
         return;
@@ -11020,38 +11041,28 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Opening.ClearConfirm")))
     {
-        if (FoundationSurface != FName(TEXT("opening")) ||
-            OpeningPage != FName(TEXT("confirm_clear")))
+        if (FoundationSurface!=TEXT("opening") || OpeningPage!=TEXT("confirm_clear")) return;
+        const FOGEntityId Reviewed=ReviewedClearRuler;
+        InvalidateSaveReviews(); // consume first, including on an unsuccessful attempt
+        FOGEntityId Current;
+        if (!Reviewed.IsValid() || !ReadClearSubject(Current) || Current!=Reviewed)
         {
-            return;
+            OpeningFeedback=TEXT("Your World changed. Review it again before clearing.");
         }
-        if (UGameInstance* GameInstance = GetGameInstance())
+        else
         {
-            if (UOGGameCoreSubsystem* Core =
-                    GameInstance->GetSubsystem<UOGGameCoreSubsystem>())
+            FString Error;
+            bool bPriorWorldRetired=false;
+            if (ReviewCore->ClearCanonicalWorld(false,Error,&bPriorWorldRetired))
             {
-                FString Error;
-                bool bPriorWorldRetired = false;
-                if (Core->ClearCanonicalWorld(false, Error, &bPriorWorldRetired))
-                {
-                    FoundationStatusMessage =
-                        TEXT("World cleared safely; recovery copy preserved.");
-                    ReloadConfiguredApplicationCarrier(this);
-                }
-                else if (bPriorWorldRetired)
-                {
-                    FoundationStatusMessage = FString::Printf(
-                        TEXT("The prior World was cleared, but a new World could not start safely. Recovery copy preserved. %s"), *Error);
-                }
-                else
-                {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Clear failed: %s"),
-                            *Error);
-                }
+                OpeningFeedback=TEXT("World cleared. A recovery copy has been preserved.");
+                ReloadConfiguredApplicationCarrier(this);
             }
+            else OpeningFeedback=bPriorWorldRetired
+                ? TEXT("World cleared, but the new World could not open. A recovery copy has been preserved.")
+                : TEXT("The World could not be cleared safely. Check Backups & Recovery.");
         }
+        FoundationStatusMessage=OpeningFeedback;
         return;
     }
 
@@ -11439,8 +11450,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     {
         OpeningPage = FName(TEXT("main"));
         RulerDestination = FName(TEXT("home"));
-        Character->SetFoundationSettingsOpen(false);
-        Character->SetFoundationPauseMenuOpen(false);
+        if (Character)
+        {
+            Character->SetFoundationSettingsOpen(false);
+            Character->SetFoundationPauseMenuOpen(false);
+        }
         // The player-facing Continue path enters the portrait Ruler Home.
         // World remains accessible through the separate Ruler->World action.
         SetFoundationSurface(FName(TEXT("ruler")));
@@ -11450,8 +11464,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == FName(TEXT("OG.Opening.Ruler")))
     {
         RulerDestination = FName(TEXT("home"));
-        Character->SetFoundationSettingsOpen(false);
-        Character->SetFoundationPauseMenuOpen(false);
+        if (Character)
+        {
+            Character->SetFoundationSettingsOpen(false);
+            Character->SetFoundationPauseMenuOpen(false);
+        }
         SetFoundationSurface(FName(TEXT("ruler")));
         return;
     }
@@ -11462,8 +11479,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         OpeningPage = FName(TEXT("recover"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));
-        Character->SetFoundationSettingsOpen(false);
-        Character->SetFoundationPauseMenuOpen(false);
+        if (Character)
+        {
+            Character->SetFoundationSettingsOpen(false);
+            Character->SetFoundationPauseMenuOpen(false);
+        }
         SetFoundationSurface(FName(TEXT("ruler")));
         return;
     }
@@ -11474,11 +11494,16 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         OpeningPage = FName(TEXT("import"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));
-        Character->SetFoundationSettingsOpen(false);
-        Character->SetFoundationPauseMenuOpen(false);
+        if (Character)
+        {
+            Character->SetFoundationSettingsOpen(false);
+            Character->SetFoundationPauseMenuOpen(false);
+        }
         SetFoundationSurface(FName(TEXT("ruler")));
         return;
     }
+
+    if (!Character) return; // the remaining actor controls require a live pawn
 
     if (BoxName == FName(TEXT("OG.World.Ruler")))
     {

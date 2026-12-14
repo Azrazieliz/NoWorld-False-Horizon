@@ -3,6 +3,8 @@
 #include "UI/OGNativePresentationBackdrop.h"
 #include "UI/OGNativeUiStyle.h"
 #include "Misc/ScopeExit.h"
+#include "InputCoreTypes.h"
+#include "GameFramework/PlayerController.h"
 
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "Components/Overlay.h"
@@ -47,13 +49,45 @@ FSlateFontInfo OpeningDisplay(int32 Size)
 
 void UOGGate12OpeningActionButton::InvokeOpeningAction()
 {
-    if (Opening) Opening->DispatchNativeAction(Action);
+    if (Opening && GetIsEnabled() && Opening->AcceptsOpeningButton(*this))
+        Opening->DispatchNativeAction(Action);
 }
 
 void UOGGate12NativeOpeningWidget::NativeOnInitialized()
 {
     Super::NativeOnInitialized();
+    SetIsFocusable(true);
     BuildRoot();
+}
+
+void UOGGate12NativeOpeningWidget::NativeConstruct()
+{
+    Super::NativeConstruct();
+    RebuildMenu();
+    bRestoreSafeFocus=true;
+}
+
+bool UOGGate12NativeOpeningWidget::AcceptsOpeningButton(const UOGGate12OpeningActionButton& Button) const
+{
+    return !bDispatching && IsInViewport() && IsVisible() && Button.Opening==this &&
+        (Button.MenuGeneration==MenuGeneration || &Button==SettingsIcon.Get() || &Button==RecoveryIcon.Get());
+}
+
+void UOGGate12NativeOpeningWidget::HandleBack()
+{
+    if (Page==TEXT("confirm_clear")) DispatchNativeAction(TEXT("OG.Opening.ClearCancel"));
+    else if (Page==TEXT("confirm_terminal")) DispatchNativeAction(TEXT("OG.Opening.TerminalCancel"));
+    else if (MenuScroll) MenuScroll->ScrollToStart();
+}
+
+FReply UOGGate12NativeOpeningWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
+{
+    if (Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
+    {
+        if (!Key.IsRepeat()) HandleBack();
+        return FReply::Handled();
+    }
+    return Super::NativeOnKeyDown(Geometry,Key);
 }
 
 void UOGGate12NativeOpeningWidget::BuildRoot()
@@ -195,9 +229,10 @@ void UOGGate12NativeOpeningWidget::AddTopUtilityIcon(
         IconSlot->SetPadding(FMargin(3.f));
     }
     UCanvasPanelSlot* UtilityCanvasSlot=Canvas->AddChildToCanvas(Button);
-    UtilityCanvasSlot->SetAnchors(FAnchors(RightAnchor,.035f));
+    UtilityCanvasSlot->SetAnchors(FAnchors(.965f,.035f));
+    UtilityCanvasSlot->SetPosition(FVector2D(RightAnchor<.9f?-64.f:0.f,0.f));
     UtilityCanvasSlot->SetAlignment(FVector2D(1.f,0.f));
-    UtilityCanvasSlot->SetSize(FVector2D(43.f,43.f));
+    UtilityCanvasSlot->SetSize(FVector2D(52.f,52.f));
     OutButton=Button;
 }
 
@@ -219,7 +254,9 @@ void UOGGate12NativeOpeningWidget::RefreshOpening(
     Page = CurrentPage;
     // Recovery remains available to inspect/import external backups even
     // before an account has created its first local world.
-    if (RecoveryIcon) RecoveryIcon->SetIsEnabled(true);
+    const bool bMenuOpen=Page!=TEXT("confirm_clear") && Page!=TEXT("confirm_terminal");
+    if (RecoveryIcon) RecoveryIcon->SetIsEnabled(bMenuOpen);
+    if (SettingsIcon) SettingsIcon->SetIsEnabled(bMenuOpen);
     if (bChanged) RebuildMenu();
 }
 
@@ -233,6 +270,8 @@ void UOGGate12NativeOpeningWidget::AddAction(
     if (!Button) return;
     Button->Opening = this;
     Button->Action = Action;
+    Button->MenuGeneration=MenuGeneration;
+    if (bEnabled && !DefaultAction) DefaultAction=Button;
     Button->SetIsEnabled(bEnabled);
     Button->SetBackgroundColor(FLinearColor(0.f,0.f,0.f,0.f));
     Button->OnClicked.AddDynamic(Button,
@@ -299,7 +338,12 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Menu || !WidgetTree) return;
+    const bool bModal=Page==TEXT("confirm_clear") || Page==TEXT("confirm_terminal");
+    bRestoreSafeFocus=bRestoreSafeFocus || bModal || HasFocusedDescendants() || HasKeyboardFocus();
+    ++MenuGeneration;
+    DefaultAction=nullptr;
     Menu->ClearChildren();
+    if (MenuScroll) MenuScroll->ScrollToStart();
 
     const auto Notice=[&](const FString& Value)
     {
@@ -313,8 +357,8 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
     if (Page==TEXT("confirm_terminal"))
     {
         Notice(TEXT("Preserve this concluded World and begin another? Its Chronicle and recovery copies will remain available. The new World begins a separate life."));
-        AddAction(TEXT("RETURN"),TEXT("OG.Opening.TerminalCancel"),true);
-        AddAction(TEXT("PRESERVE AND BEGIN"),TEXT("OG.Opening.TerminalConfirm"),bTerminalLife,true);
+        AddAction(TEXT("RETURN"),TEXT("OG.Opening.TerminalCancel"),true,true);
+        AddAction(TEXT("PRESERVE AND BEGIN"),TEXT("OG.Opening.TerminalConfirm"),bTerminalLife);
         return;
     }
     if (bTerminalLife)
@@ -323,6 +367,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         AddAction(TEXT("OPEN RECORDS"),TEXT("OG.Opening.TerminalRecords"),true);
         AddAction(TEXT("BEGIN A NEW WORLD"),TEXT("OG.Opening.TerminalNew"),true,true);
         AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
+        AddAction(TEXT("BACKUPS & RECOVERY"),TEXT("OG.Opening.Recover"),true);
         return;
     }
     if (!ContinuityDescription.IsEmpty()) Notice(ContinuityDescription.ToString());
@@ -338,9 +383,9 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         Notice->SetFont(OpeningDisplay(25));
         Notice->SetColorAndOpacity(FSlateColor(OpeningTextColor));
         Menu->AddChildToVerticalBox(Notice)->SetPadding(FMargin(8.f,9.f));
-        AddAction(TEXT("KEEP CURRENT WORLD"), TEXT("OG.Opening.ClearCancel"),true);
-        AddAction(TEXT("CREATE RECOVERY COPY AND START NEW"),
-                  TEXT("OG.Opening.ClearConfirm"),true,true);
+        AddAction(TEXT("KEEP CURRENT WORLD"), TEXT("OG.Opening.ClearCancel"),true,true);
+        AddAction(TEXT("PRESERVE COPY AND CLEAR WORLD"),
+                  TEXT("OG.Opening.ClearConfirm"),bHasRuler && bHasSave && !bTerminalLife);
         return;
     }
 
@@ -351,6 +396,8 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
                          TEXT("WorldState.db")));
     // A corrupt or outdated file is still user data and cannot be silently
     // discarded simply because read-only validation rejected Continue.
+    if (!bWorldFilePresent && !bHasSave)
+        Notice(TEXT("Waiting for your World to open. You can also recover an existing backup."));
     if (bWorldFilePresent && !bHasSave)
     {
         UTextBlock* Notice = WidgetTree->ConstructWidget<UTextBlock>(
@@ -372,12 +419,26 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         // Fresh install: enter the already-existing Ruler workflow.
         // Unverified on-disk world: fail closed until Recovery, never replace.
         AddAction(TEXT("ENTER"),TEXT("OG.Opening.Ruler"),
-                  !bWorldFilePresent || bHasSave,true);
+                  bHasSave,true);
+    AddAction(TEXT("RECOVER EXISTING WORLD"),TEXT("OG.Opening.Recover"),true);
+#if PLATFORM_ANDROID
+    AddAction(TEXT("IMPORT BACKUP"),TEXT("OG.Opening.Import"),true);
+#endif
+    AddAction(TEXT("SETTINGS"),TEXT("OG.Settings.Toggle"),true);
     AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
+    // Secondary only. This never begins a new life on the terminal-history path.
+    if (bHasRuler && bHasSave)
+        AddAction(TEXT("CLEAR WORLD…"),TEXT("OG.Opening.Clear"),true);
 }
 
 void UOGGate12NativeOpeningWidget::DispatchNativeAction(FName Action)
 {
+    if (bDispatching || !IsInViewport() || !IsVisible()) return;
+    if (Page==TEXT("confirm_clear") && Action!=TEXT("OG.Opening.ClearCancel") && Action!=TEXT("OG.Opening.ClearConfirm")) return;
+    if (Page==TEXT("confirm_terminal") && Action!=TEXT("OG.Opening.TerminalCancel") && Action!=TEXT("OG.Opening.TerminalConfirm")) return;
+    if ((Action==TEXT("OG.Opening.ClearConfirm") && Page!=TEXT("confirm_clear")) ||
+        (Action==TEXT("OG.Opening.TerminalConfirm") && Page!=TEXT("confirm_terminal"))) return;
+    TGuardValue<bool> Guard(bDispatching,true);
     OnOpeningAction.Broadcast(Action);
 }
 
@@ -385,6 +446,11 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    if (bRestoreSafeFocus && DefaultAction && IsInViewport())
+    {
+        bRestoreSafeFocus=false;
+        if (auto* Player=GetOwningPlayer()) DefaultAction->SetUserFocus(Player);
+    }
     const FVector2D Size = MyGeometry.GetLocalSize();
     const bool bPortrait = Size.Y > Size.X;
     if (UWidget* OpeningContent = GetWidgetFromName(TEXT("OpeningNativeCanvas")))
