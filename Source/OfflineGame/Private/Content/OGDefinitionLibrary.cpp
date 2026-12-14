@@ -312,6 +312,17 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             AddField(R.SourceDescriptor,K); AddField(R.SourceDescriptor,LexToString(E.Version));
             AddField(R.SourceDescriptor,R.BundleId.ToString()); AddField(R.SourceDescriptor,LexToString(R.BundleVersion));
             AddField(R.SourceDescriptor,R.PackageOwner.ToString()); AddField(R.SourceDescriptor,FSoftObjectPath(A).ToString());
+            if (const auto* Definition=Cast<UOGReusableDefinition>(A))
+            {
+                FName Variant;
+                if (const auto* Base=Definition->GetPinnedEditionBase(Variant))
+                {
+                    AddField(R.SourceDescriptor,TEXT("presentation_supplement.v1"));
+                    AddField(R.SourceDescriptor,Key(Base->System,Base->Id));
+                    AddField(R.SourceDescriptor,LexToString(Base->MinimumVersion));
+                    AddField(R.SourceDescriptor,Variant.ToString().ToLower());
+                }
+            }
             for (const auto& Descriptor:RefDescriptors) AddField(R.SourceDescriptor,Descriptor);
             TArray<FString> Observed=ObservedFieldReferences(E,A).Array(); Observed.Sort();
             for (const auto& Observation:Observed)
@@ -322,14 +333,37 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
         for (const auto& C:B.Catalogs)
         { if (!CatalogAdapters.Contains(C.System)) return Fail(Error,TEXT("No registered catalog adapter: ")+C.System.ToString()); OutCatalogs.FindOrAdd(C.System).Add(C.Json); }
     }
+    TSet<FString> PresentationVariants;
     for (const auto& Pair:OutEntries)
     {
         const auto& Refs=Pair.Value.References;
+        if (const auto* Definition=Cast<UOGReusableDefinition>(Pair.Value.Asset))
+        {
+            FName Variant;
+            if (const auto* Base=Definition->GetPinnedEditionBase(Variant))
+            {
+                const FString Parent=Key(Base->System,Base->Id);
+                const auto* Target=OutEntries.Find(Parent);
+                const FString Slot=Parent+TEXT("|")+Variant.ToString().ToLower();
+                if (Variant.IsNone() || (Base->System!=TEXT("native_presentation") && Base->System!=TEXT("narrative_presentation")) ||
+                    Base->System!=Definition->System || !Base->Id.IsValid() || Base->MinimumVersion<1 ||
+                    !Target || Target->Entry.Version!=Base->MinimumVersion ||
+                    !Pair.Value.PackageOwner.IsValid() || !Target->PackageOwner.IsValid() ||
+                    Pair.Value.PackageOwner==Target->PackageOwner || PresentationVariants.Contains(Slot) ||
+                    !Refs.ContainsByPredicate([&](const auto& R) { return R.System==Base->System &&
+                        R.Id==Base->Id && R.MinimumVersion==Base->MinimumVersion; }))
+                    return Fail(Error,TEXT("A presentation supplement requires one exact independently admitted standard edition."));
+                PresentationVariants.Add(Slot);
+            }
+        }
         for (const auto& Ref:Refs)
         {
             const auto* Target=OutEntries.Find(Key(Ref.System,Ref.Id));
             if (Ref.System.IsNone() || !Ref.Id.IsValid() || Ref.MinimumVersion<1 || !Target || Target->Entry.Version<Ref.MinimumVersion)
                 return Fail(Error,TEXT("Missing or outdated definition dependency for ")+Pair.Key);
+            FName Variant;
+            if (const auto* Required=Cast<UOGReusableDefinition>(Target->Asset); Required && Required->GetPinnedEditionBase(Variant))
+                return Fail(Error,TEXT("Optional presentation cannot become a required or chained definition: ")+Pair.Key);
             if (!CanReference(*DefinitionOwners.FindChecked(Pair.Key),*DefinitionOwners.FindChecked(Key(Ref.System,Ref.Id))))
                 return Fail(Error,TEXT("Definition dependency has no verified package dependency lease: ")+Pair.Key);
         }

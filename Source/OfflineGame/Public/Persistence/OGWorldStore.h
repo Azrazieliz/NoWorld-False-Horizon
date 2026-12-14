@@ -807,6 +807,16 @@ public:
     virtual const FString& GetDatabasePath() const = 0;
 
 private:
+    // Read acceleration belongs only to the existing strategic authority. No
+    // gameplay producer may acknowledge another subject's dirty observation.
+    // Stores without a transactional index retain the complete discovery path.
+    friend class FOGWorldStrategicRuntime;
+    virtual bool PrepareStrategicDiscovery(int64,bool,bool& bIncremental,FString&)
+    { bIncremental=false; return true; }
+    virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString& Error) const
+    { Error=TEXT("This World store has no transactional lifecycle invalidation index."); return false; }
+    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&) { return true; }
+
     // Dispatch creation admits the ordered mandatory objectives and hard
     // constraints, not a later generic strategic mutation.
     friend class FOGDispatchService;

@@ -111,7 +111,12 @@ public:
     static FName SystemId() { return TEXT("narrative_presentation"); }
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNarrativeMediaCue> Cues;
+    /** Optional recordings for one additional language. This exact
+     * reference is to the original text/speaker definition, not an alias. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference StandardEdition;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual const FOGDefinitionReference* GetPinnedEditionBase(FName& Variant) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };
 
 /** Presents accepted discourse and optional adaptive in-engine media. Explicit

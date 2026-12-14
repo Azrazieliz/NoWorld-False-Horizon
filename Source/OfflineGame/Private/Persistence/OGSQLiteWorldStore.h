@@ -475,6 +475,10 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    virtual bool PrepareStrategicDiscovery(int64,bool,bool&,FString&) override;
+    virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
+    virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&) override;
+    bool RetireStrategicDiscovery(FString&) const;
     virtual bool UpsertDispatchObjective(
         const FOGDispatchObjectiveRecord&, FString&) override;
     virtual bool UpsertDispatchConstraint(

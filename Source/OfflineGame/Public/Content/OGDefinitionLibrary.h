@@ -66,8 +66,17 @@ public:
     UFUNCTION(BlueprintNativeEvent,Category="Definitions")
     bool ValidateDefinition(FString& Error) const;
     virtual bool ValidateDefinition_Implementation(FString& Error) const;
-    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const { Out.Append(Dependencies); }
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+    {
+        Out.Append(Dependencies);
+        FName Variant;
+        if (const auto* Base=GetPinnedEditionBase(Variant)) Out.Add(*Base);
+    }
     virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const { return true; }
+    /** Only opt-in presentation supplements. For this one edge the target
+     * version must be exact, not just at least the ordinary minimum. */
+    virtual const FOGDefinitionReference* GetPinnedEditionBase(FName& Variant) const
+    { Variant=NAME_None; return nullptr; }
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGDefinitionAssetEntry

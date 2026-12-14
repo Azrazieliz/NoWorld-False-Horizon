@@ -1,0 +1,220 @@
+#include "Persistence/OGSQLiteWorldStore.h"
+#include "sqlite/sqlite3.h"
+
+namespace OGStrategicDiscovery
+{
+// This is deliberately not a timer registry. It contains only disposable
+// invalidations and read-again hints; gameplay, the Director, issuance and
+// canonical due records continue to own the actual operation and deadline.
+constexpr const TCHAR* Kinds[]={
+    TEXT("military_operation"),TEXT("logistics_shipment"),TEXT("production_facility"),TEXT("dispatch"),
+    TEXT("individual_autonomy"),TEXT("individual_transition"),TEXT("knowledge_runtime"),TEXT("knowledge_belief"),
+    TEXT("knowledge_transmission"),TEXT("exploration_operation"),TEXT("ecology_recovery"),TEXT("ruler_gacha_clock")
+};
+bool Tracked(FName Kind)
+{
+    for (const TCHAR* Name:Kinds) if (Kind==Name) return true;
+    return false;
+}
+bool Bind(sqlite3_stmt* Statement,int32 Column,const FString& Text)
+{
+    FTCHARToUTF8 Bytes(*Text);
+    return sqlite3_bind_text(Statement,Column,Bytes.Get(),Bytes.Length(),SQLITE_TRANSIENT)==SQLITE_OK;
+}
+FString ColumnText(sqlite3_stmt* Statement,int32 Column)
+{
+    const auto* Bytes=sqlite3_column_text(Statement,Column);
+    return Bytes ? FString(UTF8_TO_TCHAR(reinterpret_cast<const char*>(Bytes))) : FString();
+}
+constexpr const TCHAR* Dirty=
+    TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES(NEW.kind,NEW.id,1,-1,0) ")
+    TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0;");
+constexpr const TCHAR* Dispatch=
+    TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES('dispatch',NEW.dispatch_entity_id,1,-1,0) ")
+    TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0;");
+constexpr const TCHAR* Reproject=TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0;");
+constexpr const TCHAR* Rebuild=TEXT("UPDATE nw_wake_epoch SET invalidation=2 WHERE invalidation<2;");
+struct FHook
+{
+    const TCHAR* Name;
+    const TCHAR* On;
+    const TCHAR* Condition;
+    const TCHAR* Body;
+};
+// The first hook is the installation marker: removed first, created last.
+// All names and SQL fragments are constants; no authored input enters DDL.
+constexpr FHook Hooks[]={
+    {TEXT("entity_insert"),TEXT("INSERT ON main.entities"),nullptr,Dirty},
+    {TEXT("entity_update"),TEXT("UPDATE ON main.entities"),nullptr,Dirty},
+    {TEXT("entity_remove"),TEXT("DELETE ON main.entities"),TEXT(""),
+        TEXT("DELETE FROM nw_wake WHERE kind=OLD.kind AND subject=OLD.id; ")
+        TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0 AND OLD.kind COLLATE NOCASE='location_reality_binding';")},
+    {TEXT("identity_change"),TEXT("UPDATE OF id,kind,created_world_tick ON main.entities"),
+        TEXT("OLD.id IS NOT NEW.id OR OLD.kind IS NOT NEW.kind OR OLD.created_world_tick IS NOT NEW.created_world_tick"),Rebuild},
+    {TEXT("dispatch_insert"),TEXT("INSERT ON main.dispatches"),TEXT(""),Dispatch},
+    {TEXT("dispatch_update"),TEXT("UPDATE ON main.dispatches"),TEXT(""),Dispatch},
+    {TEXT("dispatch_remove"),TEXT("DELETE ON main.dispatches"),TEXT(""),Rebuild},
+    {TEXT("binding_insert"),TEXT("INSERT ON main.entities"),TEXT("NEW.kind COLLATE NOCASE='location_reality_binding'"),Reproject},
+    {TEXT("binding_update"),TEXT("UPDATE OF state_json ON main.entities"),
+        TEXT("NEW.kind COLLATE NOCASE='location_reality_binding' AND OLD.state_json IS NOT NEW.state_json"),Reproject},
+    {TEXT("mapping_insert"),TEXT("INSERT ON main.time_domain_mapping_history"),TEXT(""),Reproject},
+    {TEXT("mapping_update"),TEXT("UPDATE ON main.time_domain_mapping_history"),TEXT(""),Reproject},
+    {TEXT("mapping_delete"),TEXT("DELETE ON main.time_domain_mapping_history"),TEXT(""),Reproject},
+    {TEXT("parent_change"),TEXT("UPDATE OF parent_location_entity_id ON main.locations"),
+        TEXT("OLD.parent_location_entity_id IS NOT NEW.parent_location_entity_id"),Reproject},
+    {TEXT("location_insert"),TEXT("INSERT ON main.locations"),TEXT(""),Reproject},
+    {TEXT("location_delete"),TEXT("DELETE ON main.locations"),TEXT(""),Reproject},
+    {TEXT("reality_insert"),TEXT("INSERT ON main.reality_nodes"),TEXT(""),Reproject},
+    {TEXT("reality_change"),TEXT("UPDATE OF time_domain_entity_id ON main.reality_nodes"),
+        TEXT("OLD.time_domain_entity_id IS NOT NEW.time_domain_entity_id"),Reproject},
+    {TEXT("reality_delete"),TEXT("DELETE ON main.reality_nodes"),TEXT(""),Reproject}
+};
+FString Installation()
+{
+    FString Sql=
+        TEXT("CREATE TEMP TABLE nw_wake(kind TEXT COLLATE NOCASE NOT NULL,subject TEXT NOT NULL,dirty INTEGER NOT NULL,")
+        TEXT("wake INTEGER NOT NULL,local_time INTEGER NOT NULL,PRIMARY KEY(kind,subject)) WITHOUT ROWID;")
+        TEXT("CREATE INDEX temp.nw_ready ON nw_wake(kind,subject) WHERE dirty=1;")
+        TEXT("CREATE INDEX temp.nw_observation ON nw_wake(wake) WHERE dirty=0 AND wake>=0;")
+        TEXT("CREATE INDEX temp.nw_local ON nw_wake(kind,subject) WHERE dirty=0 AND local_time=1;")
+        TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,invalidation INTEGER NOT NULL);")
+        TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2);");
+    FString Condition=TEXT("NEW.kind COLLATE NOCASE IN (");
+    for (int32 I=0;I<static_cast<int32>(UE_ARRAY_COUNT(Kinds));++I)
+    {
+        if (I!=0) Condition+=TEXT(",");
+        Condition+=FString::Printf(TEXT("'%s'"),Kinds[I]);
+    }
+    Condition+=TEXT(")");
+    for (int32 I=UE_ARRAY_COUNT(Hooks)-1;I>=0;--I)
+    {
+        const auto& Hook=Hooks[I];
+        const TCHAR* When=Hook.Condition ? Hook.Condition : *Condition;
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_wake_%s AFTER %s %s%s BEGIN %s END;"),
+            Hook.Name,Hook.On,*When?TEXT("WHEN "):TEXT(""),When,Hook.Body);
+    }
+    return Sql;
+}
+}
+
+bool FOGSQLiteWorldStore::RetireStrategicDiscovery(FString& Error) const
+{
+    if (!Database || !bCanonicalWritableConnection || bReadOnlyImage)
+    { Error=TEXT("Lifecycle discovery cleanup requires the admitted writable connection."); return false; }
+    FString Sql;
+    for (const auto& Hook:OGStrategicDiscovery::Hooks)
+        Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_wake_%s;"),Hook.Name);
+    Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
+    return ExecuteSql(Sql,Error);
+}
+
+bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,bool bCompletePass,bool& bIncremental,FString& Error)
+{
+    bIncremental=false; Error.Reset();
+    FOGCanonicalReadStamp Stamp;
+    if (At<0 || !bCanonicalWritableConnection || bReadOnlyImage || !TryGetActiveTransactionReadStamp(Stamp))
+    { Error=TEXT("Lifecycle indexing requires the active, writable, canonical gameplay transaction."); return false; }
+    // DDL and all observations are in this transaction and its ordinary
+    // savepoints. Do not keep a C++ 'installed' flag across a failed commit.
+    sqlite3_stmt* Probe=nullptr;
+    if (sqlite3_prepare_v2(Database,"SELECT 1 FROM sqlite_temp_master WHERE type='trigger' AND name='nw_wake_entity_insert';",
+        -1,&Probe,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare strategic discovery admission")); return false; }
+    const int32 Present=sqlite3_step(Probe);
+    sqlite3_finalize(Probe);
+    if (Present==SQLITE_DONE)
+    {
+        if (!RetireStrategicDiscovery(Error) || !ExecuteSql(OGStrategicDiscovery::Installation(),Error)) return false;
+    }
+    else if (Present!=SQLITE_ROW) { Error=LastError(TEXT("Read strategic discovery admission")); return false; }
+
+    // A backup replacement or another SQLite connection cannot have fired
+    // this connection's hooks. Rebuild, including every dormant/legacy row.
+    const FString Current=LexToString(Stamp.DatabaseEpoch)+TEXT(":")+LexToString(Stamp.DataVersion);
+    sqlite3_stmt* Epoch=nullptr;
+    if (sqlite3_prepare_v2(Database,"SELECT stamp,invalidation FROM temp.nw_wake_epoch WHERE singleton=1;",-1,&Epoch,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare strategic discovery epoch")); return false; }
+    if (sqlite3_step(Epoch)!=SQLITE_ROW || sqlite3_column_type(Epoch,1)!=SQLITE_INTEGER)
+    { sqlite3_finalize(Epoch); Error=TEXT("Strategic discovery has lost its connection epoch."); return false; }
+    const bool Same=Current==OGStrategicDiscovery::ColumnText(Epoch,0);
+    const int32 Invalidation=sqlite3_column_int(Epoch,1);
+    sqlite3_finalize(Epoch);
+    if (!Same || (Invalidation!=0 && Invalidation!=1))
+    {
+        // The second military/shipment/gacha pass cannot certify that the
+        // other nine kinds have been revisited. Leave full invalidation armed.
+        if (!bCompletePass) return true;
+        if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake;"),Error)) return false;
+        sqlite3_stmt* Reset=nullptr;
+        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare strategic epoch reset")); return false; }
+        const bool Recorded=OGStrategicDiscovery::Bind(Reset,1,Current) && sqlite3_step(Reset)==SQLITE_DONE && sqlite3_changes(Database)==1;
+        sqlite3_finalize(Reset);
+        if (!Recorded) { Error=LastError(TEXT("Record strategic discovery epoch")); return false; }
+        return true;
+    }
+    if (Invalidation==1 && !ExecuteSql(
+        TEXT("UPDATE temp.nw_wake INDEXED BY nw_local SET dirty=1 WHERE dirty=0 AND local_time=1;")
+        TEXT("UPDATE temp.nw_wake_epoch SET invalidation=0 WHERE singleton=1;"),Error)) return false;
+    sqlite3_stmt* Due=nullptr;
+    if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake INDEXED BY nw_observation SET dirty=1 WHERE dirty=0 AND wake>=0 AND wake<=?1;",-1,&Due,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare strategic observation frontier")); return false; }
+    const bool Promoted=sqlite3_bind_int64(Due,1,At)==SQLITE_OK && sqlite3_step(Due)==SQLITE_DONE;
+    sqlite3_finalize(Due);
+    if (!Promoted) { Error=LastError(TEXT("Advance strategic observation frontier")); return false; }
+    bIncremental=true;
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ListStrategicChangesPage(FName Kind,const FOGEntityId& After,int32 Limit,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; Error.Reset();
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) || Limit<=0 || Kind.IsNone())
+    { Error=TEXT("Lifecycle discovery lost the canonical write scope or its positive discovery budget."); return false; }
+    // New kinds are correct by default even if their optimization is not yet installed.
+    if (!OGStrategicDiscovery::Tracked(Kind)) return ListEntityIdsByKindPage(Kind,After,Limit,Out,Next,Error);
+    sqlite3_stmt* Query=nullptr;
+    if (sqlite3_prepare_v2(Database,"SELECT subject FROM temp.nw_wake INDEXED BY nw_ready WHERE dirty=1 AND kind=?1 AND subject>?2 ORDER BY subject LIMIT ?3;",
+        -1,&Query,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare strategic invalidation page")); return false; }
+    const auto Fail=[&](){ Error=LastError(TEXT("Read strategic invalidation page")); sqlite3_finalize(Query); Out.Reset(); return false; };
+    if (!OGStrategicDiscovery::Bind(Query,1,Kind.ToString()) || !OGStrategicDiscovery::Bind(Query,2,After.IsValid()?After.ToString():FString()) ||
+        sqlite3_bind_int(Query,3,Limit)!=SQLITE_OK) return Fail();
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Query);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) return Fail();
+        const FString Key=OGStrategicDiscovery::ColumnText(Query,0);
+        FGuid Guid;
+        if (!FGuid::ParseExact(Key,EGuidFormats::DigitsWithHyphensLower,Guid) || !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Key)
+        { sqlite3_finalize(Query); Error=TEXT("Lifecycle invalidation contains a noncanonical identity."); Out.Reset(); return false; }
+        Out.Emplace(Guid);
+    }
+    sqlite3_finalize(Query);
+    if (Out.Num()==Limit) Next=Out.Last();
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ObserveStrategicWake(FName Kind,const FOGEntityId& Subject,int64 Wake,bool bLocal,FString& Error)
+{
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) ||
+        !Subject.IsValid() || Kind.IsNone() || Wake<INDEX_NONE)
+    { Error=TEXT("Lifecycle read acknowledgement lost its subject or transaction."); return false; }
+    if (!OGStrategicDiscovery::Tracked(Kind)) return true;
+    const bool Retain=Wake>=0 || bLocal;
+    const char* Sql=Retain
+        ? "INSERT INTO temp.nw_wake(kind,subject,dirty,wake,local_time) VALUES(?1,?2,0,?3,?4) "
+          "ON CONFLICT(kind,subject) DO UPDATE SET dirty=0,wake=excluded.wake,local_time=excluded.local_time;"
+        : "DELETE FROM temp.nw_wake WHERE kind=?1 AND subject=?2;";
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare lifecycle read acknowledgement")); return false; }
+    const bool Written=OGStrategicDiscovery::Bind(Statement,1,Kind.ToString()) && OGStrategicDiscovery::Bind(Statement,2,Subject.ToString()) &&
+        (!Retain || (sqlite3_bind_int64(Statement,3,Wake)==SQLITE_OK && sqlite3_bind_int(Statement,4,bLocal?1:0)==SQLITE_OK)) &&
+        sqlite3_step(Statement)==SQLITE_DONE;
+    sqlite3_finalize(Statement);
+    if (!Written) { Error=LastError(TEXT("Record lifecycle read acknowledgement")); return false; }
+    return true;
+}

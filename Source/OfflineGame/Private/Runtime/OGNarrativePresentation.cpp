@@ -173,14 +173,66 @@ bool FOGNarrativeDeliveryEvidence::MatchesSpeakerAt(const IOGWorldStore& Store,c
     return true;
 }
 
+const FOGDefinitionReference* UOGNarrativePresentationDefinition::GetPinnedEditionBase(FName& Variant) const
+{
+    Variant=Cues.IsEmpty()?NAME_None:Cues[0].SpokenLanguage;
+    return StandardEdition.Id.IsValid()?&StandardEdition:nullptr;
+}
+
+bool UOGNarrativePresentationDefinition::ValidateResolvedReferences(
+    const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    if (!StandardEdition.Id.IsValid()) return true;
+    const auto* Base=Cast<UOGNarrativePresentationDefinition>(Resolve(System,StandardEdition.Id));
+    if (!Base || Base==this || !Base->StandardEdition.Id.IsEmpty())
+    { Error=TEXT("An additional voice language requires the original installed dialogue definition."); return false; }
+
+    // Compare the actual selectors (including the family-only case), not
+    // just a cue label or a language. Timing and vocal performance can
+    // differ. An add-on cannot replace an existing rendition, introduce a
+    // different line, grant Auto or select a new speaker or scene.
+    TMultiMap<FName,const FOGNarrativeMediaCue*> Originals;
+    for (const auto& Parent:Base->Cues) Originals.Add(Parent.CueId,&Parent);
+    for (const auto& Cue:Cues)
+    {
+        bool bMatched=false;
+        for (auto It=Originals.CreateConstKeyIterator(Cue.CueId);It;++It)
+        {
+            const auto& Parent=*It.Value();
+            if (Parent.SpeakerIdentity!=Cue.SpeakerIdentity || Parent.SpeakerVersionId!=Cue.SpeakerVersionId ||
+                Parent.VoiceFamily!=Cue.VoiceFamily) continue;
+            if (Parent.SpokenLanguage==Cue.SpokenLanguage)
+            { Error=TEXT("The original definition already provides that voice selection."); return false; }
+            if (Parent.DialogueId!=Cue.DialogueId || Parent.NodeId!=Cue.NodeId ||
+                !Parent.TranscriptSha256.Equals(Cue.TranscriptSha256,ESearchCase::CaseSensitive) ||
+                Parent.bAutoAdvanceAfterVoice!=Cue.bAutoAdvanceAfterVoice ||
+                Parent.DeliveryAction!=Cue.DeliveryAction || Parent.DeliveryContext!=Cue.DeliveryContext ||
+                Parent.DeliverySourceClip!=Cue.DeliverySourceClip || Parent.ListenerPartTag!=Cue.ListenerPartTag ||
+                Parent.ListenerSocket!=Cue.ListenerSocket || Parent.bCameraEnabled!=Cue.bCameraEnabled ||
+                (Cue.bCameraEnabled && (Cue.CameraSeconds!=Parent.CameraSeconds ||
+                    !FOGNativeCameraProfile::StaticStruct()->CompareScriptStruct(&Cue.Camera,&Parent.Camera,0)))) continue;
+            bMatched=true;
+        }
+        if (!bMatched)
+        { Error=TEXT("Additional speech does not match the original transcript, speaker and performance authority."); return false; }
+    }
+    return true;
+}
+
 bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System!=SystemId() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() || Cues.IsEmpty())
     { Error=TEXT("Narrative presentation needs an original source and native cues."); return false; }
+    const bool bSupplement=StandardEdition.Id.IsValid();
+    if (bSupplement ? (StandardEdition.System!=System || StandardEdition.Id==DefinitionId || StandardEdition.MinimumVersion<1) :
+        (!StandardEdition.System.IsNone() || !StandardEdition.Id.IsEmpty() || StandardEdition.MinimumVersion!=1))
+    { Error=TEXT("Specify an exact original dialogue edition or leave the supplement reference empty."); return false; }
     TSet<FString> Names,Selectors;
     for (const auto& Cue:Cues)
     {
+        if (bSupplement && (Cue.SpokenLanguage!=Cues[0].SpokenLanguage || !HasSound(Cue.Voice)))
+        { Error=TEXT("A voice-language supplement requires one recorded language throughout."); return false; }
         const FString Variant=Cue.CueId.ToString()+TEXT("|")+Cue.SpokenLanguage.ToString()+TEXT("|")+
             Cue.SpeakerIdentity.ToString()+TEXT("|")+Cue.SpeakerVersionId.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
         if (Cue.CueId.IsNone() || Names.Contains(Variant) || Cue.SpokenLanguage.IsNone() ||
@@ -534,7 +586,12 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
         (Dialogue.IsValid() && (Observer!=PC->GetPawn() || !VerifyDialogueActors(Subject,Observer,Speaker,Dialogue,Node)))) return false;
     auto* Definition=Cast<UOGNarrativePresentationDefinition>(Library->Resolve(UOGNarrativePresentationDefinition::SystemId(),Id));
     FString Error; if (!Definition || !Definition->ValidateDefinition(Error)) return false;
+    // A stored narrative names its original definition. A dialogue, in
+    // contrast, may have already selected the exact language in its
+    // transcript/actor pass below.
+    if (!Dialogue.IsValid() && Definition->StandardEdition.Id.IsValid()) return false;
     const FString Hash=FOGNarrativeDeliveryEvidence::TranscriptHash(Text);
+    const FName Preferred=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
     FDiscourseSelection Selection;
     for (int32 I=0;I<Definition->Cues.Num();++I)
     {
@@ -546,7 +603,26 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
             !MatchesSpeaker(Cue,Speaker)) continue;
         Selection.Offer(Definition,I);
     }
+    if (!Selection.Source && !Dialogue.IsValid())
+    {
+        TArray<UDataAsset*> Sources;
+        Library->List(UOGNarrativePresentationDefinition::SystemId(),UOGNarrativePresentationDefinition::StaticClass(),Sources);
+        for (auto* Asset:Sources)
+        {
+            auto* Extra=Cast<UOGNarrativePresentationDefinition>(Asset);
+            if (!Extra || Extra->StandardEdition.Id!=Id || Extra->Cues.IsEmpty() ||
+                Extra->Cues[0].SpokenLanguage!=Preferred || !Extra->ValidateDefinition(Error)) continue;
+            for (int32 I=0;I<Extra->Cues.Num();++I)
+            {
+                const auto& Cue=Extra->Cues[I];
+                if (!Cue.DialogueId.IsValid() && Cue.CueId==CueName && Cue.SpokenLanguage==Preferred &&
+                    Cue.TranscriptSha256.Equals(Hash,ESearchCase::CaseSensitive) && MatchesSpeaker(Cue,Speaker))
+                    Selection.Offer(Extra,I);
+            }
+        }
+    }
     if (!Selection.Valid()) return false;
+    Definition=Selection.Source;
     const int32 Index=Selection.Index;
     TStrongObjectPtr<UOGNarrativePresentationDefinition> KeepAlive(Definition);
     const auto* Selected=&Definition->Cues[Index];
@@ -555,6 +631,8 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
     StopMedia();
     if (!KeepAlive.IsValid() || !IsValid(PC) || !Core.IsValid() || !Core->IsCoreReady() ||
         Core->GetWorldStore()!=BoundStore || !Lease->ValidateResidency(Error) ||
+        Library->Resolve(Definition->System,Definition->DefinitionId)!=Definition ||
+        Selected->SpokenLanguage!=(Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage) ||
         !MatchesSpeaker(*Selected,Speaker) ||
         (Dialogue.IsValid() && (PC->GetPawn()!=Observer || !VerifyDialogueActors(Subject,Observer,Speaker,Dialogue,Node))))
         return false;

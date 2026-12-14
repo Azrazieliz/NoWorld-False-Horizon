@@ -2186,6 +2186,13 @@ bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString
         sqlite3_close_v2(BackupDatabase);
         return false;
     }
+    // Backup replaces main in the same connection. An older source may not
+    // contain every table until migration; never leave TEMP hooks bound to it.
+    if (!RetireStrategicDiscovery(OutError))
+    {
+        sqlite3_close_v2(BackupDatabase);
+        return false;
+    }
     sqlite3_backup* Restore = sqlite3_backup_init(Database, "main", BackupDatabase, "main");
     if (!Restore)
     {

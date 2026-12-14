@@ -301,8 +301,10 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         if (!Schedule(S,Scheduled,Error)) return false;
     }
     bool HistoricalWork=false;
-    auto Enqueue=[&](FName Kind,const FOGEntityId& Subject,FOGEntityId Owner,int64 Due,const TSharedPtr<FJsonObject>& State)
+    auto Enqueue=[&](FName Kind,const FOGEntityId& Subject,FOGEntityId Owner,int64 Due,const TSharedPtr<FJsonObject>& State,
+        bool* bOutstanding=nullptr)
     {
+        if (bOutstanding) *bOutstanding=false;
         if (Due<0 || Due==MAX_int64) return true;
         if (!Owner.IsValid()) Owner=Subject;
         if (const auto ConsequenceScope=Id(State,TEXT("consequence_scope_id")); ConsequenceScope.IsValid()) Owner=ConsequenceScope;
@@ -327,20 +329,67 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         if (State->TryGetArrayField(TEXT("consequence_scopes"),Consequences)) P->SetArrayField(TEXT("consequence_scopes"),*Consequences);
         S.ProvenanceJson=Json(P); FOGWorldDirectorScheduleRecord Scheduled;
         if (!Schedule(S,Scheduled,Error)) return false;
+        if (bOutstanding) *bOutstanding=Pending(Scheduled);
         HistoricalWork |= Due<Tick && Pending(Scheduled); return true;
+    };
+    bool bIncremental=false;
+    if (!Store.PrepareStrategicDiscovery(Tick,true,bIncremental,Error)) return false;
+    auto Observe=[&](FName Kind,const FOGEntityId& Subject,const TSharedPtr<FJsonObject>& State,int64 Due,bool bOutstanding)
+    {
+        // Continue looking at unresolved overdue subjects on *every* boundary.
+        // That includes a deferred offline action protecting HistoricalWork.
+        int64 Wake=bOutstanding?Due:INDEX_NONE;
+        bool bReproject=false;
+        if (Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment"))
+            bReproject=Due>=0;
+        else if (Kind==TEXT("individual_autonomy") || Kind==TEXT("individual_transition") ||
+            Kind==TEXT("exploration_operation") || Kind==TEXT("ecology_recovery"))
+        {
+            FString Status; State->TryGetStringField(TEXT("status"),Status);
+            if (Kind==TEXT("individual_autonomy")) bReproject=Status!=TEXT("completed");
+            else if (Kind==TEXT("individual_transition")) bReproject=Status==TEXT("pending") && State->HasField(TEXT("started_world_tick"));
+            else if (Kind==TEXT("ecology_recovery"))
+                bReproject=Status==TEXT("growing") || Status==TEXT("waiting_habitat") || Status==TEXT("occupied_cycle");
+            else if (Status==TEXT("active") || Status==TEXT("waiting"))
+            {
+                bReproject=true;
+                // Resident body hand-off, contact loss and a changed physical
+                // landmark are not all entity writes to the operation itself.
+                if (Id(State,TEXT("landmark_location_id")).IsValid() || State->HasField(TEXT("waiting_for_dispatch_body"))) Wake=0;
+            }
+        }
+        // A historical boundary may precede the start of an observed timer.
+        // Refresh again when the original service can first project it, even
+        // if that service left the timer suspended without a due action.
+        if (bReproject)
+        {
+            for (const TCHAR* Field:{TEXT("created_tick"),TEXT("updated_tick"),TEXT("started_world_tick"),TEXT("phase_start_tick"),
+                TEXT("wait_start_tick"),TEXT("leg_start_tick"),TEXT("timer_start_tick"),TEXT("action_started_tick")})
+            {
+                int64 Start=0;
+                if (Exact(State,Field,Start) && Start>Tick && (Wake<0 || Start<Wake)) Wake=Start;
+            }
+        }
+        // A complete pass begins with no prior watches. An inactive historical
+        // row needs no per-row SQL merely to remove an already absent hint.
+        return (!bIncremental && Wake<0 && !bReproject) || Store.ObserveStrategicWake(Kind,Subject,Wake,bReproject,Error);
     };
     auto Scan=[&](FName Kind,const TCHAR* ObjectField,const TCHAR* DueField)
     {
-        // A synchronization boundary still finishes its whole discovery
-        // pass before the clock can advance. Keyset paging bounds transient
-        // identity residency without imposing a gameplay population cap.
+        // A cold/reopened World validates every row. A warm writable World
+        // reads the exact ordered union of invalidations, physical observers,
+        // changed clock dependencies and time boundaries before advancing.
         const int32 PageSize=Clock.GetPolicy().MaxDueActionsPerPump;
         if (PageSize<=0) { Error=TEXT("Canonical lifecycle discovery requires a positive page budget."); return false; }
         FOGEntityId After;
         for (;;)
         {
             TArray<FOGEntityId> Ids; FOGEntityId Next;
-            if (!Store.ListEntityIdsByKindPage(Kind,After,PageSize,Ids,Next,Error)) return false;
+            if (bIncremental)
+            {
+                if (!Store.ListStrategicChangesPage(Kind,After,PageSize,Ids,Next,Error)) return false;
+            }
+            else if (!Store.ListEntityIdsByKindPage(Kind,After,PageSize,Ids,Next,Error)) return false;
             for (const auto& Subject:Ids)
             {
             if (Kind==TEXT("military_operation") && !FOGFactionWarService(Store).RefreshMilitaryDeadline(Subject,Tick,Error)) return false;
@@ -352,15 +401,29 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             TSharedPtr<FJsonObject> EntityState; if (!Entity(Store,Subject,Kind,EntityState,Error)) return false;
             TSharedPtr<FJsonObject> State=EntityState;
             if (ObjectField)
-            { const TSharedPtr<FJsonObject>* Nested=nullptr; if (!EntityState->TryGetObjectField(ObjectField,Nested)) continue; State=*Nested; }
-            int64 Due=-1; if (!Exact(State,DueField,Due)) continue;
+            {
+                const TSharedPtr<FJsonObject>* Nested=nullptr;
+                if (!EntityState->TryGetObjectField(ObjectField,Nested))
+                { if (!Observe(Kind,Subject,EntityState,-1,false)) return false; continue; }
+                State=*Nested;
+            }
+            int64 Due=-1;
+            if (!Exact(State,DueField,Due))
+            { if (!Observe(Kind,Subject,State,-1,false)) return false; continue; }
             FOGEntityId Owner=Id(EntityState,TEXT("owner_id"));
             if (Kind==TEXT("ruler_gacha_clock")) Owner=Id(EntityState,TEXT("ruler_id"));
             if (Kind==TEXT("production_facility"))
             { const TSharedPtr<FJsonObject>* Physical=nullptr; if (EntityState->TryGetObjectField(TEXT("physical_state"),Physical)) Owner=Id(*Physical,TEXT("controller_ruler_id")); }
             if (Kind==TEXT("dispatch"))
-            { bool Found=false; FOGDispatchRecord Dispatch; if (!Store.TryReadDispatch(Subject,Found,Dispatch,Error)) return false; if (!Found) continue; Owner=Dispatch.OwnerEntityId; }
-            if (!Enqueue(Kind,Subject,Owner,Due,State)) return false;
+            {
+                bool Found=false; FOGDispatchRecord Dispatch;
+                if (!Store.TryReadDispatch(Subject,Found,Dispatch,Error)) return false;
+                if (!Found) { if (!Observe(Kind,Subject,State,-1,false)) return false; continue; }
+                Owner=Dispatch.OwnerEntityId;
+            }
+            bool bOutstanding=false;
+            if (!Enqueue(Kind,Subject,Owner,Due,State,&bOutstanding) ||
+                !Observe(Kind,Subject,State,Due,bOutstanding)) return false;
             }
             if (!Next.IsValid()) break;
             if (Next==After || Ids.IsEmpty())
@@ -472,7 +535,8 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             if (!FOGFactionWarService(Store).StartPendingMilitaryOrder(OrderId,Tick,Operation,Due,Error)) return false;
         }
     }
-    if (!Scan(TEXT("military_operation"),nullptr,TEXT("next_due_tick")) ||
+    if (!Store.PrepareStrategicDiscovery(Tick,false,bIncremental,Error) ||
+        !Scan(TEXT("military_operation"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("logistics_shipment"),nullptr,TEXT("next_due_tick"))) return false;
     if (!Scan(TEXT("ruler_gacha_clock"),nullptr,TEXT("next_due_tick"))) return false;
     return FOGWorldDirectorService(Store).DiscoverStrategicEvents(Tick,Host,
