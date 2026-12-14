@@ -203,6 +203,17 @@ int64 BudgetRemaining(const FOGAcquisitionPlanRequest& R,const TArray<FOGAcquisi
     const auto* Used=Spent.FindByPredicate([&](const auto& B){return B.ResourceId==Id;});
     return Budget?Budget->MaximumSpend-(Used?Used->MaximumSpend:0):0;
 }
+bool HasPayableLimit(const FOGGachaBannerDefinition& Banner,const FOGAcquisitionPlanRequest& R,
+    const TArray<FOGAcquisitionBudget>& Spent)
+{
+    for (const auto& Budget:R.Budgets)
+    {
+        const int64 Left=BudgetRemaining(R,Spent,Budget.ResourceId);
+        if (Budget.ResourceId==Banner.CurrencyId ? Left>=Banner.PullCost :
+            (Left>=1 && Banner.CompatibleTicketIds.Contains(Budget.ResourceId))) return true;
+    }
+    return false;
+}
 bool SelectPayment(IOGWorldStore& Store,const FOGGachaBannerDefinition& Banner,const FOGAcquisitionPlanRequest& R,
     const TArray<FOGAcquisitionBudget>& Spent,int64 Tick,FOGContentId& Resource,int64& Amount,bool& HasBudget,FString& Error)
 {
@@ -359,14 +370,16 @@ bool FOGGachaService::ReadPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,
 }
 
 bool FOGGachaService::ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,int64 Ordinal,
-    FOGGachaPullResult& Out,FString& Error) const
+    FOGGachaPullResult& Out,FString& Error,bool* FromHeroic) const
 {
+    if (FromHeroic) *FromHeroic=false;
     Out={}; const auto& R=View.Request;
     const auto Receipt=FOGAcquisitionRequest::PlanResult(R.RequestId,Ordinal);
     bool Found=false;
-    TArray<FOGGachaPullResult> Results;
+    TArray<FOGGachaPullResult> Results; TSet<FOGEntityId> Heroic;
     if (Ordinal<1 || Ordinal>View.CompletedPulls || !Receipt.IsValid() ||
-        !FOGAcquisitionRequest::Read(Store,Receipt,R.RulerId,Found,Results,Error,{},{},R.RequestId,Ordinal) ||
+        !FOGAcquisitionRequest::Read(Store,Receipt,R.RulerId,Found,Results,Error,{},{},R.RequestId,Ordinal,
+            FromHeroic?&Heroic:nullptr) ||
         !Found || Results.Num()!=1)
     { if (Error.IsEmpty()) Error=TEXT("This acquisition position has no retained result."); return false; }
     const auto& Draw=Results[0];
@@ -379,6 +392,7 @@ bool FOGGachaService::ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,i
             NextAcquisitionSeed(Draw.Seed,Draw.RngDrawCount)!=View.NextSeed ||
             (View.Status==TEXT("target_reached") && !Matches(R,Draw)))))
     { Error=TEXT("The retained draw is inconsistent with the confirmed acquisition, payment or continuation."); return false; }
+    if (FromHeroic) *FromHeroic=Heroic.Contains(Draw.ManifestationId);
     Out=MoveTemp(Results[0]); return true;
 }
 
@@ -403,8 +417,9 @@ bool FOGGachaService::ReadPlanResults(const FOGEntityId& Plan,const FOGEntityId&
     if (Cursor<View.CompletedPulls && !ReadCommittedPlanDraw(View,Cursor+1,Following,Error)) return false;
     while (Cursor>0 && Page.Results.Num()<Limit)
     {
-        FOGGachaPullResult Draw;
-        if (!ReadCommittedPlanDraw(View,Cursor,Draw,Error)) return false;
+        FOGGachaPullResult Draw; bool Heroic=false;
+        if (!ReadCommittedPlanDraw(View,Cursor,Draw,Error,&Heroic)) return false;
+        if (Heroic) Page.HeroicCopies.Add(Draw.ManifestationId);
         if (Cursor<View.CompletedPulls)
         {
             const auto& Newer=Page.Results.IsEmpty()?Following:Page.Results.Last();
@@ -476,7 +491,11 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     if (!Source) return Stop(TEXT("unavailable"));
     FString Pin,OriginalPin; const auto* Lease=Sources.Find(R.BannerId);
     if (!SourcePin(*Source,Lease?Lease->Get():nullptr,Pin,Error) || !State->TryGetStringField(TEXT("source_pin"),OriginalPin)) return false;
-    if (Pin!=OriginalPin) return Stop(TEXT("unavailable"));
+    if (!Pin.Equals(OriginalPin,ESearchCase::CaseSensitive)) return Stop(TEXT("unavailable"));
+    if (!HasPayableLimit(*Source,R,Out.Spent)) return Stop(TEXT("budget_reached"));
+    bool Access=false;
+    if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Access,Error)) return false;
+    if (!Access) return Stop(TEXT("unavailable"));
     FOGGachaBannerDefinition Banner;
     bool IneligiblePool=false; FString Bindings;
     if (!ResolveEligibleBanner(*Source,Ruler,Tick,Banner,Error,&IneligiblePool,&Bindings))
@@ -498,9 +517,6 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     if (!CurrentPool.Equals(OfferedPool,ESearchCase::CaseSensitive) ||
         (HasTarget(R) && !Banner.Entries.ContainsByPredicate([&](const auto& Entry){return MatchesOffer(R,Entry);})))
         return Stop(TEXT("offer_changed"));
-    bool Access=false;
-    if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Access,Error)) return false;
-    if (!Access) return Stop(TEXT("unavailable"));
     FOGContentId Payment; int64 Amount=0; bool HasBudget=false;
     if (!SelectPayment(Store,Banner,R,Out.Spent,Tick,Payment,Amount,HasBudget,Error)) return false;
     if (!Payment.IsValid()) return Stop(HasBudget?TEXT("unavailable"):TEXT("budget_reached"));
@@ -530,6 +546,18 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     State->SetStringField(TEXT("last_result"),ResultReceipt.ToString());
     if (HasTarget(R) && Matched>=R.MatchingResults) State->SetStringField(TEXT("status"),TEXT("target_reached"));
     else if (Completed>=R.MaximumPulls) State->SetStringField(TEXT("status"),TEXT("quantity_reached"));
+    else
+    {
+        // A final authorized debit ends the plan in that same transaction,
+        // even when the owner closes or backgrounds before the next tick.
+        // A temporarily low balance is different: its unused limit survives.
+        auto Updated=Out.Spent;
+        auto* Used=Updated.FindByPredicate([&](const auto& Budget){return Budget.ResourceId==Payment;});
+        if (!Used || Used->MaximumSpend!=AlreadySpent)
+        { Error=TEXT("The saved payment did not match its approved spending line."); return false; }
+        Used->MaximumSpend+=Amount;
+        if (!HasPayableLimit(Banner,R,Updated)) State->SetStringField(TEXT("status"),TEXT("budget_reached"));
+    }
     FOGAcquisitionPlanView Saved;
     if (!SavePlan(Store,R,State,Tick,TEXT("gacha.plan_progressed"),Saved,Error) || !Transaction.Commit()) return false;
     Out=MoveTemp(Saved); Results.Add(MoveTemp(Result)); return true;

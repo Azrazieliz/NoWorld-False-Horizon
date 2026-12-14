@@ -20,8 +20,9 @@ bool FOGGachaService::PreviewOrdinaryRates(const FOGGachaBannerDefinition& Sourc
 {
     Eligible=FOGGachaBannerDefinition(); Rates.Reset();
     FOGGachaBatchPreview Quote;
-    if (!PreviewBatch(Source,Ruler,Tick,1,Quote,Error) ||
-        !ResolveEligibleBanner(Source,Ruler,Tick,Eligible,Error)) return false;
+    if (!PreviewBatch(Source,Ruler,Tick,1,Quote,Error)) return false;
+    if (!Quote.bAccessUnlocked) { Error=TEXT("Acquisition access is not unlocked."); return false; }
+    if (!ResolveEligibleBanner(Source,Ruler,Tick,Eligible,Error)) return false;
     if (!CalculateOrdinaryRates(Eligible,Quote.Pity,Rates,Error))
     { Eligible=FOGGachaBannerDefinition(); return false; }
     return true;

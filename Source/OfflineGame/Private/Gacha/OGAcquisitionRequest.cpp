@@ -13,14 +13,38 @@
 
 namespace
 {
-bool MatchesOriginPull(const FOGWorldEvent& Pull,const FOGGachaPullResult& Result,
-    const FOGCharacterManifestationRecord& Copy,bool RequireExact,FString& Error)
+bool ExactPullNumbers(const FString& Json,const FOGGachaPullResult& Result)
 {
+    // Both the original and the current event carry JSON integer tokens.
+    // Read their original digits instead of letting the DOM convert the seed
+    // to double, or accepting a nested property of the same name.
+    const auto Reader=TJsonReaderFactory<>::Create(Json);
+    EJsonNotation Kind; int32 Depth=0; bool Seed=false,Draws=false;
+    while (Reader->ReadNext(Kind))
+    {
+        if (Kind==EJsonNotation::Error) return false;
+        if (Kind==EJsonNotation::ObjectEnd || Kind==EJsonNotation::ArrayEnd) { --Depth; continue; }
+        if (Depth==1 && Kind==EJsonNotation::Number)
+        {
+            const auto& Key=Reader->GetIdentifier();
+            if (Key.Equals(TEXT("seed"),ESearchCase::CaseSensitive))
+                Seed=Reader->GetValueAsNumberString()==LexToString(Result.Seed);
+            if (Key.Equals(TEXT("rng_draws"),ESearchCase::CaseSensitive))
+                Draws=Reader->GetValueAsNumberString()==LexToString(Result.RngDrawCount);
+        }
+        if (Kind==EJsonNotation::ObjectStart || Kind==EJsonNotation::ArrayStart) ++Depth;
+    }
+    return Depth==0 && Seed && Draws;
+}
+bool MatchesOriginPull(IOGWorldStore& Store,const FOGWorldEvent& Pull,const FOGGachaPullResult& Result,
+    const FOGCharacterManifestationRecord& Copy,bool RequireExact,bool& FromHeroic,FString& Error)
+{
+    FromHeroic=false;
     TSharedPtr<FJsonObject> O;
     if (Pull.EventId!=Copy.OriginPullEventId || Pull.WorldTick!=Copy.AcquisitionWorldTick ||
         !UOGDefinitionLibrary::ValidateUnambiguousJson(Pull.PayloadJson,Error) ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Pull.PayloadJson),O,
-            FJsonSerializer::EFlags::StoreNumbersAsStrings) || !O) return false;
+        !ExactPullNumbers(Pull.PayloadJson,Result) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Pull.PayloadJson),O) || !O) return false;
     const auto Field=[&](const TCHAR* Key,const FString& Expected)
     { FString Text; return O->TryGetStringField(Key,Text) && Text.Equals(Expected,ESearchCase::CaseSensitive); };
     const auto Flag=[&](const TCHAR* Key,bool Expected)
@@ -35,8 +59,27 @@ bool MatchesOriginPull(const FOGWorldEvent& Pull,const FOGGachaPullResult& Resul
         !Flag(TEXT("used_ticket"),Result.bUsedTicket) || !Flag(TEXT("advances_banner_pity"),Result.bAdvancedBannerPity) ||
         !Field(TEXT("payment_resource"),Result.PaymentResourceId.ToString()) ||
         !Field(TEXT("payment_amount_exact"),LexToString(Result.PaymentAmount)) ||
-        !Field(TEXT("payment_batch_id"),Result.PaymentBatchId.IsValid()?Result.PaymentBatchId.ToString():FString()) ||
-        !Field(TEXT("seed"),LexToString(Result.Seed)) || !Field(TEXT("rng_draws"),LexToString(Result.RngDrawCount))) return false;
+        !Field(TEXT("payment_batch_id"),Result.PaymentBatchId.IsValid()?Result.PaymentBatchId.ToString():FString())) return false;
+    if (O->HasField(TEXT("heroic_pattern_id")) || O->HasField(TEXT("heroic_record_id")) ||
+        O->HasField(TEXT("source_world_individual_id")) || O->HasField(TEXT("source_death_event_id")))
+    {
+        // Historical access was decided at the pull. A later change of access
+        // state or resurrection must neither erase it nor create a new draw.
+        bool Found=false; FOGEntityId RecordId; FOGHeroicRecord Record; FOGWorldEvent Death;
+        if (!OGSovereigntyJson::Id(O,TEXT("heroic_record_id"),RecordId) ||
+            !Store.TryReadHeroicRecord(RecordId,Found,Record,Error) || !Found ||
+            Record.RecordId!=RecordId || Record.IdentityId!=Copy.IdentityId || !Record.PatternId.IsValid() ||
+            !Record.SourceWorldEntityId.IsValid() || Record.SourceWorldEntityId==Copy.ManifestationId ||
+            !Record.DeathEventId.IsValid() || Record.CreatedWorldTick<0 || Record.CreatedWorldTick>Pull.WorldTick ||
+            !Pull.RelatedEntities.Contains(RecordId) || !Pull.RelatedEntities.Contains(Record.SourceWorldEntityId) ||
+            !Pull.RelatedEntities.Contains(Record.DeathEventId) || !Field(TEXT("heroic_pattern_id"),Record.PatternId.ToString()) ||
+            !Field(TEXT("source_world_individual_id"),Record.SourceWorldEntityId.ToString()) ||
+            !Field(TEXT("source_death_event_id"),Record.DeathEventId.ToString()) ||
+            !Store.TryReadWorldEvent(Record.DeathEventId,Found,Death,Error) || !Found ||
+            Death.EventId!=Record.DeathEventId || Death.EventType!=TEXT("individual.died") ||
+            Death.PrimaryEntity!=Record.SourceWorldEntityId || Death.WorldTick<0 || Death.WorldTick>Record.CreatedWorldTick) return false;
+        FromHeroic=true;
+    }
     if (!RequireExact && !O->HasField(TEXT("manifestation_id"))) return true;
     const auto& Pity=Result.UpdatedState;
     return Field(TEXT("manifestation_id"),Copy.ManifestationId.ToString()) &&
@@ -66,8 +109,10 @@ FOGEntityId FOGAcquisitionRequest::Identity(const FOGContentId& Banner,const FOG
 }
 bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
     bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error,
-    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent,const FOGEntityId& Plan,int64 Ordinal)
+    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent,const FOGEntityId& Plan,int64 Ordinal,
+    TSet<FOGEntityId>* HeroicCopies)
 {
+    if (HeroicCopies) HeroicCopies->Reset();
     Out.Reset(); FOGWorldEvent Receipt;
     if (!Store.TryReadWorldEvent(Request,Found,Receipt,Error)) return false;
     if (!Found) return true;
@@ -108,7 +153,7 @@ bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request
     if (Count<1 || Count>10 || Copies->Num()!=Count || (Plan.IsValid() && Count!=1))
     { Error=TEXT("The retained acquisition result differs from the original draw contract."); return false; }
     TArray<FOGGachaPullResult> Results; Results.SetNum(Count);
-    TSet<FOGEntityId> Seen;
+    TSet<FOGEntityId> Seen,VerifiedHeroic;
     for (int32 Index=0;Index<Count;++Index)
     {
         auto& Result=Results[Index];
@@ -123,16 +168,18 @@ bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request
             (Result.bAdvancedBannerPity && Pity.UpdatedWorldTick!=Receipt.WorldTick))
         { Error=TEXT("The saved acquisition payment, count or copy order is inconsistent."); return false; }
         Seen.Add(Result.ManifestationId);
-        bool HasCopy=false; FOGCharacterManifestationRecord Copy; FOGWorldEvent Pull; bool HasPull=false;
+        bool HasCopy=false; FOGCharacterManifestationRecord Copy; FOGWorldEvent Pull; bool HasPull=false,FromHeroic=false;
         if (Archive.IsError() || !Store.TryReadCharacterManifestation(Result.ManifestationId,HasCopy,Copy,Error) || !HasCopy ||
             Copy.IdentityId!=Result.IdentityId || !Receipt.RelatedEntities.Contains(Copy.ManifestationId) ||
             !Store.TryReadWorldEvent(Copy.OriginPullEventId,HasPull,Pull,Error) || !HasPull || Pull.EventType!=TEXT("gacha_pull") ||
             Copy.ManifestationId!=Result.ManifestationId || Pull.PrimaryEntity!=Ruler || Pull.WorldTick!=Receipt.WorldTick ||
-            !Pull.RelatedEntities.Contains(Copy.ManifestationId) || !MatchesOriginPull(Pull,Result,Copy,Exact,Error))
+            !Pull.RelatedEntities.Contains(Copy.ManifestationId) || !MatchesOriginPull(Store,Pull,Result,Copy,Exact,FromHeroic,Error))
         { if (Error.IsEmpty()) Error=TEXT("The acquisition result no longer identifies its actual independently acquired copies."); return false; }
+        if (HeroicCopies && FromHeroic) VerifiedHeroic.Add(Copy.ManifestationId);
     }
     if (Archive.IsError() || Memory.Tell()!=Memory.TotalSize())
     { Error=TEXT("The exact acquisition result has an unsupported payload."); return false; }
+    if (HeroicCopies) *HeroicCopies=MoveTemp(VerifiedHeroic);
     Out=MoveTemp(Results); return true;
 }
 bool FOGAcquisitionRequest::Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,

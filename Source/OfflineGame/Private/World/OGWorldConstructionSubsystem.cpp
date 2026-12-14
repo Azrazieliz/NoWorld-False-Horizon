@@ -2,6 +2,7 @@
 #include "World/OGWorldConstruction.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
+#include "Runtime/OGPhoneWorkPressure.h"
 #include "Async/Async.h"
 #include "Misc/CoreDelegates.h"
 #include "OGSovereigntyJson.h"
@@ -36,6 +37,9 @@ void UOGWorldConstructionSubsystem::Initialize(FSubsystemCollectionBase& Collect
         DefinitionsHandle=Library->OnDefinitionsChanged.AddUObject(this,&ThisClass::DefinitionsChanged);
     BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
     ForegroundHandle=FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this,&ThisClass::Foreground);
+    DeactivateHandle=FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this,&ThisClass::Deactivated);
+    ReactivateHandle=FCoreDelegates::ApplicationHasReactivatedDelegate.AddUObject(this,&ThisClass::Reactivated);
+    FOGPhoneWorkPressure::Invalidate();
     bInitialized=true;
 }
 void UOGWorldConstructionSubsystem::Deinitialize()
@@ -46,6 +50,8 @@ void UOGWorldConstructionSubsystem::Deinitialize()
     if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(DefinitionsHandle);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
     FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundHandle);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(DeactivateHandle);
+    FCoreDelegates::ApplicationHasReactivatedDelegate.Remove(ReactivateHandle);
     if (Running && Running->Future.IsValid()) Running->Future.Wait();
     Running.Reset(); Core.Reset(); Super::Deinitialize();
 }
@@ -62,6 +68,7 @@ void UOGWorldConstructionSubsystem::DefinitionsChanged(int64)
 { ++ContextEpoch; bNeedsScan=true; }
 void UOGWorldConstructionSubsystem::ReleaseWorld()
 {
+    bInterrupted=false;
     ++Generation; BoundStore=nullptr; Cursor={}; AttemptEpoch.Reset(); bNeedsScan=true;
     if (Running)
     {
@@ -72,20 +79,42 @@ void UOGWorldConstructionSubsystem::ReleaseWorld()
     }
 }
 void UOGWorldConstructionSubsystem::Background()
-{ bBackground=true; if (Running) *Running->Cancelled=true; }
+{ if (Lifecycle.Enter(EOGApplicationSuspensionReason::Background)) { bBackground=true; SuspendWorker(); } }
 void UOGWorldConstructionSubsystem::Foreground()
-{ bBackground=false; ++ContextEpoch; bNeedsScan=true; }
+{ if (Lifecycle.Leave(EOGApplicationSuspensionReason::Background)) { bBackground=false; ResumeWorker(); } }
+void UOGWorldConstructionSubsystem::Deactivated()
+{ if (Lifecycle.Enter(EOGApplicationSuspensionReason::Deactivated)) { bBackground=true; SuspendWorker(); } }
+void UOGWorldConstructionSubsystem::Reactivated()
+{ if (Lifecycle.Leave(EOGApplicationSuspensionReason::Deactivated)) { bBackground=false; ResumeWorker(); } }
+void UOGWorldConstructionSubsystem::SuspendWorker()
+{
+    if (!Running || Running->Generation!=Generation || *Running->Cancelled) return;
+    *Running->Cancelled=true;
+    // Drop only the interrupted admission, never its durable frontier,
+    // the package lease beneath an active worker or unrelated attempts.
+    AttemptEpoch.Remove(Running->Work.WorkId);
+    bInterrupted=true;
+}
+void UOGWorldConstructionSubsystem::ResumeWorker()
+{
+    if (bBackground || bPaused) return;
+    FOGPhoneWorkPressure::Invalidate();
+    bDeviceHold=true;
+}
 void UOGWorldConstructionSubsystem::SetWorkPaused(bool bPause)
 {
+    if (bPaused==bPause) return;
     bPaused=bPause;
-    if (bPause && Running) *Running->Cancelled=true;
-    if (!bPause) { ++ContextEpoch; bNeedsScan=true; }
+    if (bPause) SuspendWorker();
+    else ResumeWorker();
 }
 void UOGWorldConstructionSubsystem::BeginSlice()
 {
-    if (!Running || Running->Future.IsValid()) return;
+    if (!Running || Running->Future.IsValid() || *Running->Cancelled || bBackground || bPaused ||
+        bDeviceHold || MaximumNodesPerSlice<=0) return;
     const auto Input=Running->Input; const auto Cancelled=Running->Cancelled;
-    auto Progress=MoveTemp(Running->Work.Progress); const int32 Budget=MaximumNodesPerSlice;
+    auto Progress=MoveTemp(Running->Work.Progress);
+    const int32 Budget=bConserve?FMath::Max(1,MaximumNodesPerSlice/2):MaximumNodesPerSlice;
     Running->Future=Async(EAsyncExecution::ThreadPool,[Input,Cancelled,Progress=MoveTemp(Progress),Budget]() mutable
     {
         FConstructionSlice Result; Result.Progress=MoveTemp(Progress);
@@ -99,7 +128,8 @@ void UOGWorldConstructionSubsystem::DrainCompleted()
     auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
     if (C && C->IsCoreReady() && Store==BoundStore && Running->Generation==Generation && Store && Store->IsWriteTransactionActive()) return;
     auto Result=Running->Future.Get(); Running->Future={};
-    if (!C || !C->IsCoreReady() || Store!=BoundStore || Running->Generation!=Generation || bBackground || bPaused || *Running->Cancelled)
+    if (!C || !C->IsCoreReady() || Store!=BoundStore || Running->Generation!=Generation ||
+        bBackground || bPaused || bDeviceHold || *Running->Cancelled)
     { Running.Reset(); return; }
     Running->Work.Progress=MoveTemp(Result.Progress);
     auto* Runtime=C->GetWorldStrategicRuntime(); bool Published=false;
@@ -116,10 +146,30 @@ void UOGWorldConstructionSubsystem::Tick(float)
     auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
     if (Store!=BoundStore)
     { ReleaseWorld(); BoundStore=Store; }
+    if (!bBackground && !bPaused)
+    {
+        const auto Pressure=FOGPhoneWorkPressure::Current();
+        if (!bDeviceHold && Pressure.bHold) SuspendWorker();
+        bDeviceHold=Pressure.bHold;
+        bConserve=Pressure.bConserve;
+        if (C)
+        {
+            const auto Telemetry=C->GetPerformanceTelemetry();
+            bConserve|=Telemetry.Profile==EOGPerformanceProfile::Thermal30 ||
+                (Telemetry.TargetFps>0 && Telemetry.LastFrameMs>1500.0/Telemetry.TargetFps);
+        }
+    }
     if (Running && Running->Future.IsValid() && Running->Future.IsReady()) DrainCompleted();
-    if (!bInitialized || bBackground || bPaused || !C || !C->IsCoreReady() || !Store || !Store->IsOpen() ||
+    if (Running && !Running->Future.IsValid() && *Running->Cancelled) Running.Reset();
+    if (!bInitialized || bBackground || bPaused || bDeviceHold || !C || !C->IsCoreReady() || !Store || !Store->IsOpen() ||
         Store->IsWriteTransactionActive() || MaximumNodesPerSlice<=0 || MaximumDiscoveryRowsPerFrame<=0) return;
     if (Running) { BeginSlice(); return; }
+    if (bInterrupted)
+    {
+        // Only after the old future has drained can the persisted request
+        // be rediscovered, with current definitions and a fresh consumer.
+        Cursor={}; bNeedsScan=true; bInterrupted=false;
+    }
     if (!bNeedsScan) return;
     TArray<FOGEntityId> Page; FOGEntityId Next;
     if (!Store->ListEntityIdsByKindPage(TEXT("world_construction_work"),Cursor,MaximumDiscoveryRowsPerFrame,Page,Next,TechnicalStatus)) return;

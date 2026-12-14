@@ -41,7 +41,7 @@ FString PlanStatus(const FOGAcquisitionPlanView& Plan,bool Running)
     if (Plan.Status==TEXT("cancelled")) return TEXT("Cancelled");
     return TEXT("Saved plan");
 }
-bool HasTarget(const FOGAcquisitionPlanRequest& Request)
+bool HasSelectedDrawTarget(const FOGAcquisitionPlanRequest& Request)
 { return Request.TargetIdentityId.IsValid() || Request.TargetVersionId.IsValid() ||
     !Request.MinimumRarity.IsNone() || Request.bRequireFeatured; }
 // A presentation window, not a limit on receipts, offers or draws.
@@ -271,6 +271,8 @@ void UOGNativeAcquisitionPlanWidget::ShowResults()
     for (const auto& Result:Page.Results)
     {
         Text(FString::Printf(TEXT("Draw %lld   ·   %s"),Ordinal--,*ResultCaption(Result)),ETextJustify::Left,true);
+        if (Page.HeroicCopies.Contains(Result.ManifestationId))
+            Text(TEXT("A new Manifestation from a Heroic Record. This did not restore the original individual."));
         const auto& State=Result.UpdatedState;
         Text(FString::Printf(TEXT("Paid %lld %s (%s). %s"),Result.PaymentAmount,*ResourceName(Result.PaymentResourceId),
             Result.bUsedTicket?TEXT("ticket"):TEXT("currency"),
@@ -299,7 +301,7 @@ void UOGNativeAcquisitionPlanWidget::ShowOffer()
     }
     if (Review.NextPaymentResource.IsValid())
         Text(TEXT("Next draw: ")+LexToString(Review.NextPaymentAmount)+TEXT(" ")+ResourceName(Review.NextPaymentResource));
-    if (HasTarget(R))
+    if (HasSelectedDrawTarget(R))
     {
         FString Target=TEXT("Stop after ")+LexToString(R.MatchingResults)+TEXT(" more matching results");
         if (R.TargetIdentityId.IsValid()) Target+=TEXT(" · ")+IdentityName(R.TargetIdentityId);
@@ -328,7 +330,8 @@ void UOGNativeAcquisitionPlanWidget::ShowOffer()
         {
             const auto& Rate=Review.NextDrawRates[I]; const auto& E=Rate.Entry;
             Text(LexToString(I+1)+TEXT(". ")+IdentityName(E.IdentityId)+TEXT(" · ")+FormCaption(E.VersionId)+TEXT(" · ")+E.Rarity.ToString()+
-                (E.bFeatured?TEXT(" · Featured"):TEXT(""))+TEXT("   ")+OfferChance(Rate.Probability));
+                (E.bFeatured?TEXT(" · Featured"):TEXT(""))+(E.HeroicPatternId.IsValid()?TEXT(" · Heroic Pattern"):TEXT(""))+
+                TEXT("   ")+OfferChance(Rate.Probability));
         }
         if (End<Count) Button(TEXT("MORE OPTIONS"),TEXT("older-offer"));
     }
@@ -430,7 +433,7 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
                 Button(TEXT("OPEN LATEST OWNED COPY"),TEXT("open-copy"));
         }
         const auto& R=Active.Request;
-        if (HasTarget(R))
+        if (HasSelectedDrawTarget(R))
         {
             FString Target=TEXT("Stop after ")+LexToString(R.MatchingResults)+TEXT(" matching new results");
             if (R.TargetIdentityId.IsValid()) Target+=TEXT(" · ")+IdentityName(R.TargetIdentityId);

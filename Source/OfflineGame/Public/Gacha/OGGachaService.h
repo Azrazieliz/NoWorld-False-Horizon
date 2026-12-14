@@ -105,7 +105,7 @@ public:
 private:
     static int64 NextAcquisitionSeed(int64 Seed,int64 DrawCount);
     bool ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,int64 Ordinal,
-        FOGGachaPullResult& Out,FString& Error) const;
+        FOGGachaPullResult& Out,FString& Error,bool* FromHeroic=nullptr) const;
     bool ResolveEligibleBanner(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,int64 Tick,
         FOGGachaBannerDefinition& Out,FString& Error,bool* IneligiblePool=nullptr,
         FString* HeroicBindings=nullptr,const FOGContentId& ReviewedTicket=FOGContentId()) const;

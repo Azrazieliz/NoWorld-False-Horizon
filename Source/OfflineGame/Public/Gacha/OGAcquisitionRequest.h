@@ -14,7 +14,8 @@ public:
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
         bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error,
         const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId(),
-        const FOGEntityId& Plan=FOGEntityId(),int64 Ordinal=0);
+        const FOGEntityId& Plan=FOGEntityId(),int64 Ordinal=0,
+        TSet<FOGEntityId>* HeroicCopies=nullptr);
     static bool Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
         const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error,
         const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId(),

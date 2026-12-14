@@ -4,6 +4,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Tickable.h"
 #include "Core/OGEntityId.h"
+#include "Runtime/OGApplicationLifecycleState.h"
 #include "OGWorldConstructionSubsystem.generated.h"
 
 class UOGGameCoreSubsystem;
@@ -35,6 +36,10 @@ private:
     void ReleaseWorld();
     void Background();
     void Foreground();
+    void Deactivated();
+    void Reactivated();
+    void SuspendWorker();
+    void ResumeWorker();
     void BeginSlice();
     void DrainCompleted();
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
@@ -44,6 +49,9 @@ private:
     TMap<FOGEntityId,uint64> AttemptEpoch;
     uint64 Generation=1,ContextEpoch=1;
     bool bInitialized=false,bBackground=false,bPaused=false,bNeedsScan=true;
+    bool bDeviceHold=true,bConserve=false,bInterrupted=false;
+    FOGApplicationLifecycleState Lifecycle;
+    FDelegateHandle DeactivateHandle,ReactivateHandle;
     FDelegateHandle DefinitionsHandle,BackgroundHandle,ForegroundHandle;
     FString TechnicalStatus;
 };

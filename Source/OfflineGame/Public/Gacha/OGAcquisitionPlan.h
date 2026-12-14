@@ -55,6 +55,9 @@ struct OFFLINEGAME_API FOGAcquisitionResultPage
     FOGEntityId Plan;
     int64 CompletedAtRead=0,NewestOrdinal=0,NextOlderOrdinal=0;
     TArray<FOGGachaPullResult> Results;
+    /** Verified origin only. Never expose the source individual's private
+     * history, or treat a summoned copy as restoration of that individual. */
+    TSet<FOGEntityId> HeroicCopies;
 };
 
 struct OFFLINEGAME_API FOGAcquisitionPlanPreview
