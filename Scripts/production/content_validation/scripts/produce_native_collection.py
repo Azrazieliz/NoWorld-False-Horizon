@@ -104,7 +104,9 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
     versions, dependencies, packages, plans, import_plans = {}, {}, {}, {}, {}
     roots = []
     exports = {}
+    source_jobs, projected_evidence = {}, {}
     media = {}
+    deferred_media = []
     retained = {}
     for item in rows:
         item = obj(item, 'package recipe')
@@ -165,6 +167,12 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             require(import_timeout is None or (type(import_timeout) in (int, float) and
                     math.isfinite(import_timeout) and import_timeout > 0), 'Import timeout must be finite and positive')
             import_plans[pid] = (spec, import_file, import_plan, import_stamp)
+        if 'asterion_inputs' in compilation:
+            from asterion_collection_sources import original_provenance, read_inputs
+            require(item.get('fixture') is False, 'A fixture cannot invoke retained source production')
+            local = import_plans[pid][2] if pid in import_plans else None
+            source_jobs[pid] = read_inputs(compilation['asterion_inputs'], plan, local)
+            original_provenance(root, item, source_jobs[pid])
     order = topo(versions, {pid: [(edge['package_id'], edge['minimum_version']) for edge in edges]
                            for pid, edges in dependencies.items()}, 'package')
     closure = {}
@@ -182,7 +190,53 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
                     'Compiled-source dependencies must be declared produced package dependencies')
             require(all(plans[dep][4] == plans[pid][4] for dep in needed),
                     'Automatic compiled-source reuse requires one exact source project; hydrate other source workspaces explicitly')
-            if 'media_bindings' in compilation:
+    if execute:
+        # A local, explicit recipe is the only invocation authority. Reject
+        # stale release, project and original evidence before native work.
+        pinned_inputs(root, recipe['release_inputs'])
+        editor = obj(recipe['tools']['editor'], 'pinned editor')
+        pinned_file(editor['path'], editor['sha256'])
+        for pid in source_jobs:
+            compilation, _, plan, _, project = plans[pid]
+            row = packages[pid]
+            pinned_inputs(project.parent, row['cook']['cook_inputs'])
+            pinned_inputs(root, row['evidence_inputs'])
+            for pin in plan['sources']:
+                pinned_file(pin['path'], pin['sha256'])
+            for key in ('module_manifest', 'module'):
+                pinned_file(compilation[key]['path'], compilation[key]['sha256'])
+
+    for pid in order:
+        if pid not in plans:
+            continue
+        compilation, _, plan, _, project = plans[pid]
+        if pid in source_jobs and execute:
+            from asterion_collection_sources import project as project_retained
+            prior = import_plans.get(pid)
+            imported, evidence, directory = project_retained(
+                compilation['asterion_inputs'], source_jobs[pid], plan,
+                copy.deepcopy(prior[2]) if prior else None, root, packages[pid], recipe['release'], retain_json)
+            projected_evidence[pid] = evidence
+            if imported is not None and (not prior or imported != prior[2]):
+                if prior:
+                    original = {'path': str(prior[1]), 'sha256': prior[3]}
+                    if original not in plan['sources']:
+                        plan['sources'].append(original)
+                derived = directory / ('assets_' + input_key(imported) + '.json')
+                import_stamp = retain_json(imported, derived)
+                resolved_import, observed = load_import_plan(derived)
+                require(observed == import_stamp and resolved_import == imported, 'Retained import plan changed')
+                spec = copy.deepcopy(prior[0]) if prior else {'order_by_dependencies': True}
+                spec['plan'] = {'path': str(derived), 'sha256': observed}
+                packages[pid]['asset_import'] = spec
+                import_plans[pid] = (spec, derived, resolved_import, observed)
+                evidence.append(derived)
+        if 'media_bindings' in compilation:
+            if not execute and (pid in source_jobs or closure[pid].intersection(source_jobs)):
+                spec = compilation['media_bindings']
+                pinned_file(spec['path'], spec['sha256'])
+                deferred_media.append(pid)
+            else:
                 # Resolve after the complete package graph, not in incidental
                 # recipe order. A shared recording stays in its owning library.
                 shared = {dep: import_plans[dep][2] for dep in closure[pid]
@@ -197,13 +251,13 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
                                 for pid, indices in ordering.items()},
                 'compiled_packages': [pid for pid in order if pid in plans],
                 'media_bindings': {pid: len(media[pid]) for pid in order if pid in media},
+                'deferred_media': deferred_media,
+                'pending_retained_invocations': {pid: len(source_jobs[pid][1]) for pid in order if pid in source_jobs},
                 'operational_exports': {pid: len(exports[pid]) for pid in order if pid in exports},
                 'imported_packages': [pid for pid in order if pid in import_plans], 'native_execution': False}
 
     # The source recipe, release inputs and original evidence stay immutable.
     pinned_inputs(root, recipe['release_inputs'])
-    editor = obj(recipe['tools']['editor'], 'pinned editor')
-    pinned_file(editor['path'], editor['sha256'])
     resolved = copy.deepcopy(recipe)
     resolved_rows = {row['package_id']: row for row in resolved['packages']}
     produced = {}
@@ -237,6 +291,10 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         key_inputs = {'package': pid, 'version': item['version'], 'template_sha256': template_hash,
                          'project': str(project), 'inputs': source_inputs, 'dependencies': dependency_receipts,
                          'compiler': compilation, 'editor': editor, 'asset_import': item.get('asset_import')}
+        if pid in projected_evidence:
+            key_inputs['retained_sources'] = {path.relative_to(root).as_posix(): digest(path)
+                                              for path in projected_evidence[pid]}
+            key_inputs['retained_inputs'] = dict(source_pins)
         if pid in exports:
             adapter = Path(__file__).resolve().parents[2] / 'asterion'
             key_inputs['operational_tools'] = {name: digest(adapter / name) for name in
@@ -260,7 +318,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         module = compilation['module']
         for spec in (manifest, module):
             pin_into_project(source_inputs, spec, project)
-        import_evidence = []
+        import_evidence = list(projected_evidence.get(pid, []))
         if pid in exports:
             source_plan, export_evidence = derive_operational_sources(exports[pid], source_plan, directory)
             for original in source_plan['sources']:

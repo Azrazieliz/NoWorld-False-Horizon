@@ -30,7 +30,7 @@ def rig_references(plan):
     for definition in plan['definitions']:
         properties = definition['properties']
         if definition['native_class'] == '/Script/OfflineGame.OGCharacterAppearanceDefinition':
-            for wardrobe in properties['Wardrobes']:
+            for wardrobe in properties.get('Wardrobes', []):
                 for part in wardrobe['Parts']:
                     yield part['Mesh']
                     if part.get('NativeSkeleton'):
@@ -41,7 +41,7 @@ def rig_references(plan):
             for row in definition.get('measure_appearance', {}).get('source_segments', []):
                 yield row['skeleton']
         if definition['native_class'] == '/Script/OfflineGame.OGSharedMotionLibrary':
-            for motion in properties['Motions']:
+            for motion in properties.get('Motions', []):
                 if motion.get('NativeSequence'):
                     yield motion['NativeSequence']
 
