@@ -12,6 +12,7 @@ class UOGAdaptiveScoreComponent;
 class UOGAdaptiveScoreDefinition;
 class UStaticMesh;
 class UMaterialInterface;
+struct FOGNativeMovementHullChange;
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGDefinitionBindingContext
 {
@@ -130,6 +131,11 @@ private:
     bool bAwaitingCanonicalRuntime=false;
     bool bHoldingWorldBody=false;
     bool bWorldBodyHidden=false, bWorldBodyCollision=false;
+    TSharedPtr<FOGNativeMovementHullChange> ActiveHull;
+    /** A reviewed transition may carry a prepared geometry witness through
+     * the synchronous post-commit rebind. Nothing here grants canonical state. */
+    TSharedPtr<FOGNativeMovementHullChange> ReviewedHull;
+    void ReleaseMovementHull();
     void QueueRefresh();
     void ObserveCanonicalEntity(UOGGameCoreSubsystem& Core,const FOGEntityId& Entity);
     void StopCanonicalObservation();

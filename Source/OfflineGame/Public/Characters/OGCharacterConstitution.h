@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Characters/OGCharacterMovementHull.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "Rules/OGRulePriority.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
@@ -109,6 +110,8 @@ public:
     UOGCharacterConstitutionDefinition();
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BodyPlanId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    /** Canonical body plan, never the wardrobe or privacy selection. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGCharacterMovementHull MovementHull;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGConstitutionPart> Parts;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> IntrinsicCapabilities;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGConstitutionClaim> Claims;

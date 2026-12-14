@@ -126,8 +126,20 @@ public:
         const TArray<FOGCombatCandidateScenario>& Scenarios,const FOGCombatCandidateGrant& Grant,
         FOGCombatCandidateEvaluationResult& Out,FString& Error,const FThreadSafeBool* Cancellation=nullptr);
 
+    /** Recheck a settled recommendation without executing another branch.
+     * Both observation and exact model must still belong to this participant
+     * at the current decision frontier; unavailable is not an implicit grant. */
+    static bool IsCurrentKnownModel(IOGWorldStore& Store,const FOGTurnBattle& Battle,
+        const FOGEntityId& Perspective,FName ModelFactKey,const FOGEntityId& ObservationReceipt,
+        const FString& ModelFingerprint,int64 WorldTick,const FOGCombatCandidateGrant& Grant,
+        bool& IsCurrent,FString& Error);
+
 private:
     struct FModel;
+    static bool AdmitKnownModel(IOGWorldStore& Store,const FOGTurnBattle& Battle,
+        const FOGEntityId& Perspective,FName ModelFactKey,int64 WorldTick,
+        const FOGCombatCandidateGrant& Grant,FModel& Model,FOGCombatCandidateEvaluationResult& Out,
+        FString& Error,const FThreadSafeBool* Cancellation);
     static bool PrepareModel(const FOGTurnBattle& Battle,const FOGCombatCandidateGrant& Grant,
         FModel& Out,EOGCombatCandidateAvailability& Availability,FString& Error,
         const FThreadSafeBool* Cancellation);

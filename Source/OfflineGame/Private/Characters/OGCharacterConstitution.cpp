@@ -350,6 +350,7 @@ bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FStri
     if (System!=TEXT("constitution") || !BodyPlanId.IsValid() ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() || !UniqueNames(IntrinsicCapabilities))
         return Fail(Error,TEXT("Constitution requires a sourced body plan and distinct intrinsic capabilities."));
+    if (!MovementHull.Validate(Error)) return false;
     TArray<int32> Order;
     if (!PartOrder(Parts,Order,Error)) return false;
     TSet<FOGContentId> PartIds,ClaimIds;

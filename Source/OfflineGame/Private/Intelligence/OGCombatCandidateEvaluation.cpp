@@ -491,6 +491,65 @@ bool FOGCombatCandidateEvaluation::CaptureObservation(const FOGTurnBattle& Battl
     return true;
 }
 
+bool FOGCombatCandidateEvaluation::AdmitKnownModel(IOGWorldStore& Store,const FOGTurnBattle& Battle,
+    const FOGEntityId& Perspective,FName ModelFactKey,int64 WorldTick,
+    const FOGCombatCandidateGrant& G,FModel& Model,FOGCombatCandidateEvaluationResult& Out,
+    FString& Error,const FThreadSafeBool* Cancellation)
+{
+    const auto Unavailable=[&](EOGCombatCandidateAvailability Kind,const TCHAR* Detail)
+    { Out.Availability=Kind; Out.Detail=Detail; return true; };
+    bool Found=false;
+    if (!Store.TryReadKnowledgeFact(Perspective,ModelFactKey,Battle.State.BattleId,Found,Out.ModelKnowledge,Error)) return false;
+    const auto& Known=Out.ModelKnowledge;
+    if (!Found || Known.OwnerEntityId!=Perspective || Known.SubjectEntityId!=Battle.State.BattleId ||
+        Known.FactKey!=ModelFactKey || Known.LearnedWorldTick<0 || Known.UpdatedWorldTick<Known.LearnedWorldTick ||
+        Known.UpdatedWorldTick>WorldTick || Known.BeliefState.IsNone() || Known.ConfidenceBps<0 || Known.ConfidenceBps>10000 ||
+        !Known.SourceEventId.IsValid() || (Known.bHasEvidenceWorldTick && (Known.EvidenceWorldTick<0 || Known.EvidenceWorldTick>WorldTick)) ||
+        Utf8Size(Known.ValueJson)>G.MaximumModelBytes)
+        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The perspective has no complete current combat model with actual causal evidence."));
+    bool Visible=false;
+    // Reuse the canonical observation/communication proof, including exact
+    // value, participant, belief and evidence-clock lineage. A received belief
+    // may retain an older evidence tick than its later resolution receipt.
+    if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Known,WorldTick,Visible,Error)) return false;
+    if (!Visible)
+        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The model's recorded observation or communication evidence is unavailable at this clock."));
+    FObject KnownObject; FString ParseError;
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Known.ValueJson,ParseError) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Known.ValueJson),KnownObject) || !KnownObject)
+        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The known combat model is incomplete or ambiguous."));
+    EOGCombatCandidateAvailability Availability; FString ModelError;
+    if (!PrepareModel(Battle,G,Model,Availability,ModelError,Cancellation)) { Error=MoveTemp(ModelError); return false; }
+    if (Availability==EOGCombatCandidateAvailability::Cancelled)
+        return Unavailable(Availability,TEXT("The inquiry was cancelled during model admission."));
+    if (Availability!=EOGCombatCandidateAvailability::Available)
+        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The existing belief cannot establish a complete isolated model under this inquiry's grant."));
+    if (Canonical(KnownObject)!=Model.Json)
+        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The existing belief does not contain the exact current complete model; no hidden state is inferred."));
+    Out.ModelFingerprint=Model.Fingerprint; Out.ReservedExpansionUnits=Model.BaseExpansion;
+    Out.Availability=EOGCombatCandidateAvailability::Available;
+    return true;
+}
+
+bool FOGCombatCandidateEvaluation::IsCurrentKnownModel(IOGWorldStore& Store,const FOGTurnBattle& Battle,
+    const FOGEntityId& Perspective,FName ModelFactKey,const FOGEntityId& ObservationReceipt,
+    const FString& ModelFingerprint,int64 WorldTick,const FOGCombatCandidateGrant& G,
+    bool& IsCurrent,FString& Error)
+{
+    IsCurrent=false; Error.Reset();
+    if (!IsInGameThread() || !Perspective.IsValid() || ModelFactKey.IsNone() || !ObservationReceipt.IsValid() ||
+        ModelFingerprint.IsEmpty() || WorldTick<0 || !ValidGrant(G))
+    { Error=TEXT("A live tactical preference requires an exact observation, model and game-thread read grant."); return false; }
+    FOGCanonicalReadStamp Before,After;
+    if (!Store.TryGetCanonicalReadStamp(Before)) return true;
+    FModel Model; FOGCombatCandidateEvaluationResult Result;
+    if (!AdmitKnownModel(Store,Battle,Perspective,ModelFactKey,WorldTick,G,Model,Result,Error,nullptr)) return false;
+    IsCurrent=Result.Availability==EOGCombatCandidateAvailability::Available &&
+        Result.ModelKnowledge.SourceEventId==ObservationReceipt && Result.ModelFingerprint==ModelFingerprint &&
+        Store.TryGetCanonicalReadStamp(After) && Before==After;
+    return true;
+}
+
 bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGTurnBattle& Battle,
     const FOGEntityId& Perspective,FName ModelFactKey,int64 WorldTick,
     const TArray<FOGCombatCandidateScenario>& Scenarios,const FOGCombatCandidateGrant& G,
@@ -542,35 +601,12 @@ bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGT
         }
     }
     FOGCanonicalReadStamp Before,After; const bool HaveStamp=Store.TryGetCanonicalReadStamp(Before);
-    bool Found=false;
-    if (!Store.TryReadKnowledgeFact(Perspective,ModelFactKey,Battle.State.BattleId,Found,Out.ModelKnowledge,Error)) return false;
-    const auto& Known=Out.ModelKnowledge;
-    if (!Found || Known.OwnerEntityId!=Perspective || Known.SubjectEntityId!=Battle.State.BattleId ||
-        Known.FactKey!=ModelFactKey || Known.LearnedWorldTick<0 || Known.UpdatedWorldTick<Known.LearnedWorldTick ||
-        Known.UpdatedWorldTick>WorldTick || Known.BeliefState.IsNone() || Known.ConfidenceBps<0 || Known.ConfidenceBps>10000 ||
-        !Known.SourceEventId.IsValid() || (Known.bHasEvidenceWorldTick && (Known.EvidenceWorldTick<0 || Known.EvidenceWorldTick>WorldTick)) ||
-        Utf8Size(Known.ValueJson)>G.MaximumModelBytes)
-        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The perspective has no complete current combat model with actual causal evidence."));
-    bool Visible=false;
-    // Reuse the canonical observation/communication proof, including exact
-    // value, participant, belief and evidence-clock lineage. A received belief
-    // may retain an older evidence tick than its later resolution receipt.
-    if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Known,WorldTick,Visible,Error)) return false;
-    if (!Visible)
-        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The model's recorded observation or communication evidence is unavailable at this clock."));
-    FObject KnownObject; FString ParseError;
-    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Known.ValueJson,ParseError) ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Known.ValueJson),KnownObject) || !KnownObject)
-        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The known combat model is incomplete or ambiguous."));
-    FModel Model; EOGCombatCandidateAvailability Availability; FString ModelError;
-    if (!PrepareModel(Battle,G,Model,Availability,ModelError,Cancellation)) { Error=MoveTemp(ModelError); return false; }
-    if (Availability==EOGCombatCandidateAvailability::Cancelled)
-        return Unavailable(Availability,TEXT("The inquiry was cancelled during model admission."));
-    if (Availability!=EOGCombatCandidateAvailability::Available)
-        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The existing belief cannot establish a complete isolated model under this inquiry's grant."));
-    if (Canonical(KnownObject)!=Model.Json)
-        return Unavailable(EOGCombatCandidateAvailability::IncompleteKnowledge,TEXT("The existing belief does not contain the exact current complete model; no hidden state is inferred."));
-    Out.ModelFingerprint=Model.Fingerprint; Out.ReservedExpansionUnits=Model.BaseExpansion;
+    FModel Model;
+    if (!AdmitKnownModel(Store,Battle,Perspective,ModelFactKey,WorldTick,G,Model,Out,Error,Cancellation)) return false;
+    if (Out.Availability!=EOGCombatCandidateAvailability::Available) return true;
+    // Branch execution can still deny the inquiry. Do not retain a success
+    // disposition while resolving the caller's conditional action set.
+    Out.Availability=EOGCombatCandidateAvailability::IncompleteKnowledge;
     int64 TotalEvents=0;
     for (const auto& Scenario:Scenarios)
     {

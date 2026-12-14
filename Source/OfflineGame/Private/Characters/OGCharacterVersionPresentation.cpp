@@ -1,6 +1,7 @@
 #include "Characters/OGCharacterVersionPresentation.h"
 
 #include "OGCharacterVersionCandidate.h"
+#include "OGNativeMovementHull.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -353,6 +354,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>> LayerSources;
     UOGCharacterAppearanceComponent::FOwnedBinding NextBinding;
     UOGCharacterAppearanceComponent::FVersionCandidate Stage;
+    TSharedPtr<FOGNativeMovementHullChange> MovementHull;
     bool NoBody=false;
     {
         TGuardValue<bool> Preparing(Body.IsValid()?Body->bRefreshing:NoBody,true);
@@ -394,6 +396,15 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         }
     }
 
+    if (Seen.bHasLiveBody)
+    {
+        auto* Systems=Seen.Systems.Get();
+        const auto Wanted=Constitution.IsValid()?Constitution->MovementHull:FOGCharacterMovementHull();
+        if (!IsValid(Body.Get()) || (Wanted.Shape!=EOGCharacterMovementShape::Inherit && !Systems))
+            return Changed();
+        if (Systems && !FOGNativeMovementHullChange::Stage(Body->GetOwner(),Wanted,Systems->ActiveHull,MovementHull,Error))
+            return false;
+    }
     // Synchronous loading and RegisterComponent may reenter the engine.
     // Revalidate the actual selection and the exact database boundary.
     FOGCharacterVersionReview Final;
@@ -435,7 +446,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
                 if (IsValid(Child) && !Body->OwnsNativeAccessory(Child) &&
                     !Body->ActiveParts.ContainsByPredicate([&](const auto& Other){return Other.Get()==Child;}))
                 { Failure=TEXT("The previous body acquired another attachment before commit."); return false; }
-        return Stage.IsIntact(*Body.Get(),Failure);
+        return (!MovementHull || MovementHull->ValidateBefore(Failure)) && Stage.IsIntact(*Body.Get(),Failure);
     };
     if (!Intact(Error)) return false;
 
@@ -552,6 +563,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Payload.SetNumberField(TEXT("prepared_assembly_parts"),Stage.Parts.Num());
             Payload.SetStringField(TEXT("prepared_rig"),Stage.Controller->RigProfile.ToString());
             Payload.SetNumberField(TEXT("prepared_pose_layers"),LayerSources.Num());
+            if (MovementHull) MovementHull->Describe(Payload);
         }
         if (Physical.ProfileId.IsValid()) Payload.SetStringField(TEXT("body_profile"),Physical.ProfileId.ToString());
         if (Physical.bHasConstitution)
@@ -573,7 +585,12 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     // actor, privacy change or interrupted publication uses the normal
     // canonical refresh/reopen path rather than paying or changing form again.
     if (!Seen.bHasLiveBody) return true;
+    TStrongObjectPtr<UOGSystemBindingComponent> NativeSystems(Seen.Systems.Get());
+    TSharedPtr<FOGNativeMovementHullChange> NoSystems;
+    TGuardValue<TSharedPtr<FOGNativeMovementHullChange>> ReviewedRoot(
+        NativeSystems.IsValid()?NativeSystems->ReviewedHull:NoSystems,MovementHull);
     if (!IsValid(Body.Get()) || Body->PublicationSerial!=Seen.BodySerial ||
+        (MovementHull && !NativeSystems.IsValid()) ||
         Body->BoundCore.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=Store ||
         Core.GetOptionalPackageHost()!=Host || UOGDefinitionLibrary::Get()!=Registry ||
         Registry->GetRevision()!=Seen.DefinitionRevision || !IsValid(Target.Get()) ||

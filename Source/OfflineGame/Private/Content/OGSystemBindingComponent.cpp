@@ -1,5 +1,6 @@
 #include "Content/OGSystemBindingComponent.h"
 #include "Characters/OGCharacterConstitution.h"
+#include "Characters/OGNativeMovementHull.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "World/OGTraversalFramework.h"
@@ -12,6 +13,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/ScopeExit.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Persistence/OGWorldStore.h"
 #include "Dom/JsonObject.h"
@@ -247,6 +249,7 @@ void UOGSystemBindingComponent::HandleCanonicalRuntimeReleasing()
 {
     if (!bAutoRefreshEnabled) return;
     ++BindingGeneration; RetainWorldBodyFlags(); ReleaseActiveReceivers(); StopCanonicalObservation();
+    ReleaseMovementHull();
     if (bHoldingWorldBody && GetOwner())
     { GetOwner()->SetActorHiddenInGame(true); GetOwner()->SetActorEnableCollision(false); }
     bAwaitingCanonicalRuntime=CanonicalEntityId.IsValid(); bRefreshRequested=false;
@@ -401,14 +404,35 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         return false;
     }
     auto* Traversal=GetOwner()->FindComponentByClass<UOGTraversalCapabilityComponent>();
+    TSharedPtr<FOGNativeMovementHullChange> PendingHull;
+    bool bKeepHull=false;
+    ON_SCOPE_EXIT { if (!bKeepHull && PendingHull) PendingHull->Rollback(); };
+    const auto StageHull=[&](const FOGCharacterMovementHull& Wanted)
+    {
+        if (ReviewedHull)
+        {
+            if (ReviewedHull->Actor.Get()!=GetOwner() || !ReviewedHull->Requested.Matches(Wanted) ||
+                !ReviewedHull->ValidateBefore(Error))
+                return FailBinding(Error,TEXT("The committed body no longer matches the reviewed native movement hull."));
+            PendingHull=ReviewedHull;
+            return true;
+        }
+        return FOGNativeMovementHullChange::Stage(GetOwner(),Wanted,ActiveHull,PendingHull,Error);
+    };
     // An existing entity may legitimately have no optional subsystem composition.
     // Missing previously required content must not restore its legacy defaults.
     if (ProfileId.IsEmpty())
     {
+        if (ActiveHull && !bSourceAvailable)
+            return FailBinding(Error,TEXT("The prior body plan is unavailable; cannot infer a replacement movement hull."));
+        if (!StageHull(FOGCharacterMovementHull()) || (PendingHull && !PendingHull->Apply(Error)) ||
+            Attempt!=BindingGeneration || !bAutoRefreshEnabled) return false;
         ReleaseActiveReceivers(); RestoreWorldBodyFlags(); CanonicalEntityId=Entity;
         if (Traversal && bSourceAvailable) Traversal->UseLegacyCapabilitySource();
         if (Traversal && Traversal->RequiresCanonicalConstitution())
             return FailBinding(Error,TEXT("Previously required canonical body composition is unavailable."));
+        if (Attempt!=BindingGeneration || !bAutoRefreshEnabled) return false;
+        ActiveHull.Reset(); bKeepHull=true;
         ObserveCanonicalEntity(*Core,Entity); bAwaitingCanonicalRuntime=false; Status.Reset(); return true;
     }
     Context.ProfileId=ProfileId;
@@ -431,6 +455,8 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     if (CanonicalEntityId==Entity && BoundCore.Get()==Core && BoundEntityKind==Context.EntityKind &&
         BoundProfile==ProfileId && BoundSelectionKey==Selected && BoundLibraryRevision==Context.DefinitionLibraryRevision)
     {
+        if (ActiveHull && !ActiveHull->MatchesActive())
+            return FailBinding(Error,TEXT("The active physical movement root no longer matches the body plan."));
         // Changes to the same body's anatomy need no replacement binding.
         // Consume its committed projection even if no traversal query occurs.
         for (const auto& Receiver:ActiveReceivers)
@@ -443,6 +469,20 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     }
     auto CandidateLease=Library->AcquireConsumer(TEXT("binding"),ProfileId,Profile.Get(),Core->GetOptionalPackageHost(),Error);
     if (!CandidateLease) return false;
+    FOGCharacterMovementHull Wanted;
+    if (bConstitution)
+    {
+        const auto* Binding=Bindings.FindByPredicate([](const auto& Entry){return Entry.Definition.System==TEXT("constitution");});
+        auto* Model=Binding?Cast<UOGCharacterConstitutionDefinition>(Library->Resolve(TEXT("constitution"),Binding->Definition.Id)):nullptr;
+        if (!Model || !Model->ValidateDefinition(Error))
+            return FailBinding(Error,TEXT("Movement requires an exact current constitution."));
+        Wanted=Model->MovementHull;
+    }
+    if (!StageHull(Wanted))
+    {
+        bAwaitingCanonicalRuntime=true; SetComponentTickInterval(1.f); SetComponentTickEnabled(true);
+        return false;
+    }
     TArray<TStrongObjectPtr<UOGDefinitionReceiverComponent>> Staged;
     for (const auto& B:Bindings)
     {
@@ -484,6 +524,13 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         return false;
     }
     // No active receiver is touched until every replacement can be installed.
+    if (PendingHull && (!PendingHull->Apply(Error) || Attempt!=BindingGeneration || !bAutoRefreshEnabled ||
+        Core->GetWorldStore()!=Store || !Core->IsCoreReady()))
+    {
+        for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; }
+        if (bAutoRefreshEnabled) QueueRefresh();
+        return false;
+    }
     RetainWorldBodyFlags(); ReleaseActiveReceivers();
     if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
     {
@@ -520,22 +567,40 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         bAwaitingCanonicalRuntime=true; SetComponentTickEnabled(true);
         return FailBinding(Error,TEXT("Canonical World body activation did not acquire its physical claim."));
     }
-    if (NextConstitution && !NextConstitution->IsConstitutionActive())
+    if ((NextConstitution && !NextConstitution->IsConstitutionActive()) || (PendingHull && !PendingHull->MatchesActive()))
     {
         RetainWorldBodyFlags(); ReleaseActiveReceivers(); ObserveCanonicalEntity(*Core,Entity);
         return FailBinding(Error,TEXT("Canonical constitution did not acquire its native capability receiver."));
     }
     if (!bConstitution && Traversal) Traversal->UseLegacyCapabilitySource();
+    if (Wanted.Shape==EOGCharacterMovementShape::Inherit) ActiveHull.Reset();
+    else ActiveHull=PendingHull;
+    bKeepHull=true;
     ActiveDefinitionLease=MoveTemp(CandidateLease);
     if (NextBody) bHoldingWorldBody=false; // The receiver retains flags until canonical rehydration succeeds.
     ObserveCanonicalEntity(*Core,Entity); bAwaitingCanonicalRuntime=false;
     SetComponentTickEnabled(bRefreshRequested); Status.Reset(); return true;
 }
+void UOGSystemBindingComponent::ReleaseMovementHull()
+{
+    ReviewedHull.Reset();
+    if (!ActiveHull) return;
+    if (!IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed() || !ActiveHull->Root.IsValid())
+    { ActiveHull.Reset(); return; }
+    TSharedPtr<FOGNativeMovementHullChange> Restore;
+    FString Error;
+    // Restore the original geometry at the current location, not the location
+    // at which this actor was first bound. Never overwrite another authority.
+    if (FOGNativeMovementHullChange::Stage(GetOwner(),FOGCharacterMovementHull(),ActiveHull,Restore,Error) &&
+        Restore && Restore->Apply(Error))
+        ActiveHull.Reset();
+    else Status=MoveTemp(Error);
+}
 void UOGSystemBindingComponent::ReleaseBinding()
 {
     ++BindingGeneration; bAutoRefreshEnabled=false; bRefreshRequested=false;
     bAwaitingCanonicalRuntime=false; SetComponentTickEnabled(false);
-    StopCanonicalObservation(); ReleaseActiveReceivers();
+    StopCanonicalObservation(); ReleaseActiveReceivers(); ReleaseMovementHull();
 }
 void UOGSystemBindingComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
