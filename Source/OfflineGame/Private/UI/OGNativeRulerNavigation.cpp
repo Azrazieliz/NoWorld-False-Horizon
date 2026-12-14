@@ -43,6 +43,8 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     CharacterSkillSearchField.Reset();
     CharacterSkillSearchDelay=0.f;
     CharacterSectionManifestation={};
+    CharacterContestFirst={}; CharacterContestNext={}; CharacterContestBack.Reset();
+    DisplayedLiveContest={}; DisplayedContestHistory.Reset();
     ComparedManifestation={};
     RecordsSection=-1;
     ResetVersionChoices();
@@ -99,6 +101,10 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
                 if (TechniqueSheet) Key+=TechniquePageKey();
                 else Key+=TEXT("/learned/")+LexToString(CharacterSkillPage)+TEXT("/")+CharacterSkillState.ToString();
             }
+            if (CharacterSection==7 && CharacterContestFirst.IsValid())
+                Key+=TEXT("/contests/")+CharacterContestFirst.ToString();
+            if (CharacterSection==6 && CharacterHistoryBefore.EventId.IsValid())
+                Key+=TEXT("/history/")+CharacterHistoryBefore.EventId.ToString();
             if (CharacterSection==5 && ComparedManifestation.IsValid())
                 Key+=TEXT("/compare/")+ComparedManifestation.ToString()+TEXT("/")+LexToString(ComparisonPage);
             if (CharacterSection==4)
@@ -241,6 +247,17 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }
         if (PendingDevelopmentRequestId.IsValid()) { InvokeAction(TEXT("development/cancel")); return; }
         if (ExpandedDevelopmentOption.IsValid()) { ExpandedDevelopmentOption={}; BuildCurrentPage(); return; }
+        if (CharacterSection==7 && !CharacterContestBack.IsEmpty())
+        { InvokeAction(TEXT("character/contests-newer")); return; }
+        if (CharacterSection==6 && !CharacterHistoryBack.IsEmpty())
+        { InvokeAction(TEXT("character/history-previous")); return; }
+        if (CharacterSection==1 && CharacterSkillRows && CharacterSkillIndex)
+        {
+            if (CharacterSkillSearchDelay>0.f) return;
+            if (CharacterSkillPage>0) { InvokeAction(TEXT("character/skills-previous")); return; }
+            if (!CharacterSkillQuery.IsEmpty() || !CharacterSkillState.IsNone())
+            { InvokeAction(TEXT("character/skills-clear")); return; }
+        }
         if (ComparedManifestation.IsValid() && CharacterSection==5)
         { InvokeAction(TEXT("character/compare-clear")); return; }
         if (OpenIdentityIndex!=INDEX_NONE) { InvokeAction(TEXT("back")); return; }

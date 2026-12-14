@@ -239,7 +239,9 @@ private:
     int32 CharacterSkillPage=0,CharacterSkillLastPage=0;
     int32 ComparisonPage=0,ComparisonLastPage=0;
     float CharacterSkillSearchDelay=0.f;
-    int32 CharacterContestVisibleCount=12; // presentation page, never a contest-history limit
+    FOGEntityId CharacterContestFirst,CharacterContestNext,DisplayedLiveContest;
+    TArray<FOGEntityId> CharacterContestBack;
+    TSet<FOGEntityId> DisplayedContestHistory;
     FOGEntityId CharacterSectionManifestation,ComparedManifestation;
     FOGWorldEventCursor CharacterHistoryBefore,CharacterHistoryNext;
     TArray<FOGWorldEventCursor> CharacterHistoryBack;

@@ -241,10 +241,11 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
         CharacterHistoryBack.Reset();
         CharacterSkillPage=CharacterSkillLastPage=ComparisonPage=ComparisonLastPage=0;
-        CharacterContestVisibleCount=12;
+        CharacterContestFirst={}; CharacterContestBack.Reset();
         CharacterSkillQuery.Reset(); CharacterSkillState=NAME_None;
         ComparedManifestation=FOGEntityId();
     }
+    CharacterContestNext={}; DisplayedLiveContest={}; DisplayedContestHistory.Reset();
     CharacterSkillRows=nullptr; CharacterSkillSummary=nullptr;
     const bool bControlled=Session->SelectedIdentityId==Identity.IdentityId &&
         Session->SelectedManifestationId==Selected.ManifestationId;
@@ -427,9 +428,12 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         if (!Store->ListEntityClasses(Selected.ManifestationId,Classes,Error))
         { AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("class mastery"),Error).ToString(),17,CharacterQuiet); return; }
         Classes.Sort([](const auto& A,const auto& B){return A.ClassId.ToString()<B.ClassId.ToString();});
+        bool bShownClass=false;
         for (const auto& Class:Classes)
         {
-            if (Class.OwnerEntityId!=Selected.ManifestationId || Class.RecognizedWorldTick>Tick || Class.UpdatedWorldTick>Tick) continue;
+            if (Class.OwnerEntityId!=Selected.ManifestationId || Class.RecognizedWorldTick<0 || Class.RecognizedWorldTick>Tick ||
+                Class.UpdatedWorldTick<Class.RecognizedWorldTick || Class.UpdatedWorldTick>Tick) continue;
+            bShownClass=true;
             AddMessage(Parent,ContentCaption(TEXT("class"),Class.ClassId,TEXT("Recognized Class")),21,CharacterAccent);
             AddMessage(Parent,Class.AttainedTier==TEXT("crown")?TEXT("Crown mastery attained"):
                 Class.AttainedTier==TEXT("normal")?TEXT("Class mastery recognized"):
@@ -446,31 +450,54 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
                 AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("Grand mandate"),Error).ToString(),17,CharacterQuiet);
             else AddMessage(Parent,Active?TEXT("GRAND BEARER · Current mandate"):TEXT("No active Grand mandate held by this Manifestation"),18,Active?CharacterAccent:CharacterQuiet);
         }
-        if (Classes.IsEmpty()) AddMessage(Parent,TEXT("No Class mastery is recorded for this Manifestation yet."),17,CharacterQuiet);
-        AddMessage(Parent,TEXT("GRAND COMPETITIONS"),22,CharacterAccent);
+        if (!bShownClass) AddMessage(Parent,TEXT("No Class mastery is recorded for this Manifestation yet."),17,CharacterQuiet);
+        auto* ContestHeading=WidgetTree->ConstructWidget<UVerticalBox>();
+        Parent->AddChildToVerticalBox(ContestHeading);
+        AddMessage(ContestHeading,TEXT("GRAND COMPETITIONS"),22,CharacterAccent);
+        if (CharacterContestFirst.IsValid()) PageSectionAnchor=ContestHeading;
         TArray<FOGGrandCompetitionView> Contests;
         if (!FOGGrandCompetitionService(*Store).List(Selected.ManifestationId,Contests,Error))
         { AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("Grand competitions"),Error).ToString(),17,CharacterQuiet); return; }
-        Contests.RemoveAll([&](const auto& Contest){return Contest.UpdatedWorldTick>Tick || !Contest.Contenders.Contains(Selected.ManifestationId);});
+        // A joined copy does not entitle us to a former Ruler's matches.
+        // Look up only exact contenders, through the same history reader as
+        // the replay screen, stopping after the visible page and one witness.
         const auto* CurrentBattle=Core->GetOwnedNativeEncounter();
-        TArray<FOGCombatHistoryView> History;
-        if (!Core->ReadCombatHistory(History,Error)) { FOGNativeUiStyle::ActionFailure(TEXT("combat history"),Error); History.Reset(); }
-        // A newly acquired individual does not disclose another Ruler's
-        // private battle history merely by becoming selectable here.
-        Contests.RemoveAll([&](const auto& Contest)
+        int32 First=0;
+        if (CharacterContestFirst.IsValid())
         {
-            return Contest.UpdatedWorldTick<Selected.AcquisitionWorldTick ||
-                (!History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==Contest.BattleId;}) &&
-                 (!CurrentBattle || CurrentBattle->GetState().BattleId!=Contest.BattleId || Core->GetOwnedBattleRulerId()!=Session->BoundRulerId));
-        });
+            First=Contests.IndexOfByPredicate([&](const auto& Row){return Row.BattleId==CharacterContestFirst;});
+            if (First==INDEX_NONE)
+            {
+                CharacterContestFirst={}; CharacterContestBack.Reset(); First=0;
+                AddMessage(Parent,TEXT("The contests have changed. Showing your latest entries."),16,CharacterQuiet);
+            }
+        }
+        TArray<int32> Visible;
+        for (int32 Index=First;Index<Contests.Num();++Index)
+        {
+            const auto& Contest=Contests[Index];
+            if (!Contest.BattleId.IsValid() || Contest.UpdatedWorldTick<Selected.AcquisitionWorldTick ||
+                Contest.UpdatedWorldTick>Tick || !Contest.Contenders.Contains(Selected.ManifestationId)) continue;
+            const bool bLive=CurrentBattle && CurrentBattle->GetState().BattleId==Contest.BattleId &&
+                CurrentBattle->GetState().Status==EOGTurnBattleStatus::Running && Core->GetOwnedBattleRulerId()==Session->BoundRulerId;
+            FOGCombatHistoryView Historical; FString HistoryError;
+            const bool bRecorded=Core->ReadCombatHistoryEntry(Contest.BattleId,Historical,HistoryError) &&
+                Historical.BattleId==Contest.BattleId;
+            if (!bLive && !bRecorded) continue;
+            if (Visible.Num()==12) { CharacterContestNext=Contest.BattleId; break; }
+            if (bLive) DisplayedLiveContest=Contest.BattleId;
+            if (bRecorded) DisplayedContestHistory.Add(Contest.BattleId);
+            Visible.Add(Index);
+        }
         const auto ClaimantName=[&](const FOGEntityId& Claimant)
         {
             for (const auto& Known:Session->OwnedRoster)
                 if (Known.Manifestations.ContainsByPredicate([&](const auto& Copy){return Copy.ManifestationId==Claimant;}))
-                    return ContentCaption(TEXT("identity"),Known.IdentityId,TEXT("Owned individual"))+TEXT(" · ")+ManifestationCaption(Known,Claimant);
+                    return Known.DisplayNameKey.IsEmpty()?ManifestationCaption(Known,Claimant):
+                        Known.DisplayNameKey+TEXT(" · ")+ManifestationCaption(Known,Claimant);
             return FString(TEXT("Competing claimant"));
         };
-        for (int32 Index=0;Index<FMath::Min(CharacterContestVisibleCount,Contests.Num());++Index)
+        for (const int32 Index:Visible)
         {
             const auto& Contest=Contests[Index];
             AddMessage(Parent,ContentCaption(TEXT("class"),Contest.ClassId,TEXT("Recorded Class")),20,CharacterAccent);
@@ -482,14 +509,15 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
             AddMessage(Parent,Status,18,CharacterInk);
             if (Contest.Winner.IsValid()) AddMessage(Parent,TEXT("Victorious claimant · ")+ClaimantName(Contest.Winner),17,CharacterQuiet);
             for (const auto& Claimant:Contest.Contenders) AddMessage(Parent,ClaimantName(Claimant),16,CharacterQuiet);
-            if (CurrentBattle && CurrentBattle->GetState().BattleId==Contest.BattleId &&
-                CurrentBattle->GetState().Status==EOGTurnBattleStatus::Running && Core->GetOwnedBattleRulerId()==Session->BoundRulerId)
+            if (DisplayedLiveContest==Contest.BattleId)
                 AddAction(Parent,TEXT("RETURN TO THE CONTEST"),TEXT("character/contest-world/")+Contest.BattleId.ToString());
-            if (History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==Contest.BattleId;}))
+            if (DisplayedContestHistory.Contains(Contest.BattleId))
                 AddAction(Parent,TEXT("OPEN CONTEST HISTORY"),TEXT("character/contest-history/")+Contest.BattleId.ToString());
         }
-        if (Contests.IsEmpty()) AddMessage(Parent,TEXT("This Manifestation has no recorded Grand contests."),17,CharacterQuiet);
-        if (CharacterContestVisibleCount<Contests.Num()) AddAction(Parent,TEXT("EARLIER CONTESTS"),TEXT("character/class-contests-more"));
+        if (Visible.IsEmpty()) AddMessage(Parent,TEXT("No further contests are available to this Ruler."),17,CharacterQuiet);
+        auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Parent->AddChildToVerticalBox(Paging);
+        if (!CharacterContestBack.IsEmpty()) AddCompactAction(Paging,TEXT("More recent"),TEXT("character/contests-newer"));
+        if (CharacterContestNext.IsValid()) AddCompactAction(Paging,TEXT("Earlier contests"),TEXT("character/contests-older"));
     }
     else if (CharacterSection==6)
     {
@@ -830,18 +858,39 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         CharacterSection=Index[0]-TEXT('0');
         if (CharacterSection!=3) ClearDevelopmentReview();
     }
-    else if (Action==TEXT("character/class-contests-more"))
-    { CharacterContestVisibleCount=static_cast<int32>(FMath::Min<int64>(MAX_int32,static_cast<int64>(CharacterContestVisibleCount)+12)); }
+    else if (Action==TEXT("character/contests-newer") || Action==TEXT("character/contests-older"))
+    {
+        if (CharacterSection!=7 || CharacterSectionManifestation!=ViewedManifestation(Identity)) return true;
+        if (Action==TEXT("character/contests-newer"))
+        {
+            if (CharacterContestBack.IsEmpty()) return true;
+            CharacterContestFirst=CharacterContestBack.Pop(EAllowShrinking::No);
+        }
+        else
+        {
+            if (!CharacterContestNext.IsValid()) return true;
+            CharacterContestBack.Add(CharacterContestFirst);
+            CharacterContestFirst=CharacterContestNext;
+        }
+    }
     else if (Action.StartsWith(TEXT("character/contest-world/")) || Action.StartsWith(TEXT("character/contest-history/")))
     {
         const bool World=Action.StartsWith(TEXT("character/contest-world/")); int32 Slash=INDEX_NONE; FGuid Guid;
         Action.FindLastChar(TEXT('/'),Slash);
-        if (Slash==INDEX_NONE || !FGuid::Parse(Action.Mid(Slash+1),Guid) || !Guid.IsValid() ||
-            !Identity.Manifestations.ContainsByPredicate([&](const auto& Copy){return Copy.ManifestationId==CharacterSectionManifestation;})) return true;
+        if (CharacterSection!=7 || CharacterSectionManifestation!=ViewedManifestation(Identity) ||
+            Slash==INDEX_NONE || !FGuid::Parse(Action.Mid(Slash+1),Guid) || !Guid.IsValid()) return true;
         auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>(); auto* Store=Core?Core->GetWorldStore():nullptr;
         bool Found=false; FOGGrandCompetitionView Contest; FString Error; const FOGEntityId BattleId(Guid);
-        if (!Store || !FOGGrandCompetitionService(*Store).Read(BattleId,Found,Contest,Error) || !Found ||
-            !Contest.Contenders.Contains(CharacterSectionManifestation)) return true;
+        if (World?DisplayedLiveContest!=BattleId:!DisplayedContestHistory.Contains(BattleId)) return true;
+        FOGCharacterManifestationRecord Copy;
+        if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+            !Store->TryReadCharacterManifestation(CharacterSectionManifestation,Found,Copy,Error) || !Found ||
+            Copy.OwningRulerId!=Session->BoundRulerId || Copy.ManifestationId!=CharacterSectionManifestation ||
+            Copy.IdentityId!=Identity.IdentityId || Copy.AcquisitionWorldTick<0 ||
+            !FOGGrandCompetitionService(*Store).Read(BattleId,Found,Contest,Error) || !Found || Contest.BattleId!=BattleId ||
+            Contest.UpdatedWorldTick<Copy.AcquisitionWorldTick || Contest.UpdatedWorldTick>Core->GetCanonicalWorldTick() ||
+            !Contest.Contenders.Contains(CharacterSectionManifestation))
+        { ShowHistoryUnavailable(); return true; }
         if (World)
         {
             const auto* Battle=Core->GetOwnedNativeEncounter();
@@ -855,11 +904,10 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         }
         else
         {
-            TArray<FOGCombatHistoryView> History;
+            FOGCombatHistoryView History;
             auto* Player=GetOwningPlayer();
             auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
-            if (!Hud || !Core->ReadCombatHistory(History,Error) ||
-                !History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==BattleId;}))
+            if (!Hud || !Core->ReadCombatHistoryEntry(BattleId,History,Error) || History.BattleId!=BattleId)
             { ShowHistoryUnavailable(); return true; }
             Hud->OpenPlayerHistory(true,BattleId);
             return true;
@@ -923,9 +971,9 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         { ComparedManifestation=Id; ComparisonPage=ComparisonLastPage=0; }
     }
     else if (Action==TEXT("character/compare-clear")) ComparedManifestation=FOGEntityId();
-    else if (Action==TEXT("character/history-next") && CharacterHistoryNext.EventId.IsValid())
+    else if (Action==TEXT("character/history-next") && CharacterSection==6 && CharacterHistoryNext.EventId.IsValid())
     { CharacterHistoryBack.Add(CharacterHistoryBefore); CharacterHistoryBefore=CharacterHistoryNext; }
-    else if (Action==TEXT("character/history-previous") && !CharacterHistoryBack.IsEmpty())
+    else if (Action==TEXT("character/history-previous") && CharacterSection==6 && !CharacterHistoryBack.IsEmpty())
     { CharacterHistoryBefore=CharacterHistoryBack.Pop(EAllowShrinking::No); }
     else if (Action==TEXT("character/equipment"))
     {
