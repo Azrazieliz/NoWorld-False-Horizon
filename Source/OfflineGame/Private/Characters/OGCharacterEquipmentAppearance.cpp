@@ -1,5 +1,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Characters/OGNativeAttachment.h"
+#include "OGNativeAccessoryDynamics.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "OGCharacterVersionCandidate.h"
 #include "Progression/OGCharacterVersionMechanics.h"
 #include "Dom/JsonObject.h"
@@ -72,6 +74,13 @@ struct UOGCharacterAppearanceComponent::FNativeEquipment
     {
         FSelection Selection;
         TWeakObjectPtr<UStaticMeshComponent> Component;
+        TSharedPtr<FOGNativeAccessoryDynamics> Dynamics;
+
+        void Close() const
+        {
+            if (Dynamics) Dynamics->Release();
+            RemoveAccessory(Component.Get());
+        }
     };
     TArray<FVisible> Visible;
     TArray<FSelection> Loading;
@@ -111,11 +120,13 @@ USceneComponent* UOGCharacterAppearanceComponent::FVersionCandidate::TransferAnc
         const auto* Old=Previous.NativeEquipment->Visible.FindByPredicate([&](const auto& R){return R.Component.Get()==From;});
         if (Old)
         {
+            // A moving decorative joint is not a transferable contact.
+            if (Old->Dynamics) return nullptr;
             USceneComponent* Match=nullptr;
             for (const auto& Row:Accessories) if (Row.Item==Old->Selection.Item && Row.Component.IsValid() &&
                 (Socket.IsNone() || OGNativeAttachment::Live(Row.Component.Get(),Socket)))
             {
-                if (Match) return nullptr; // never choose between two possible supports
+                if (Row.Dynamics || Match) return nullptr; // never infer a moving or ambiguous support
                 Match=Row.Component.Get();
             }
             return Match;
@@ -177,11 +188,21 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::PrepareAccessories(
             const int32 P=Visual.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Rule.PartId;});
             if (!Parts.IsValidIndex(P) || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return false;
             TStrongObjectPtr<UStaticMesh> Mesh(Rule.Mesh.LoadSynchronous());
+            TStrongObjectPtr<UPhysicalMaterial> Surface;
+            if (Rule.Suspension.bEnabled)
+            {
+                const auto Path=Rule.Suspension.PhysicalMaterial.ToSoftObjectPath();
+                if (!Current() || !Source->ValidateAsset(Path,Error)) return false;
+                Surface.Reset(Rule.Suspension.PhysicalMaterial.LoadSynchronous());
+                if (!Current() || !Surface.IsValid() || !Source->ValidateAsset(Path,Error)) return false;
+            }
             if (!Current() || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return false;
             auto* Component=PrepareAccessory(Owner,Parts[P].Get(),Rule,Mesh.Get());
             if (!Component) { Error=TEXT("The replacement has no usable native mount for a worn accessory."); return false; }
             auto& Row=Accessories.AddDefaulted_GetRef();
             Row.Index=I; Row.Item=Item.ItemId; Row.Component.Reset(Component);
+            if (!Current() || !FOGNativeAccessoryDynamics::Prepare(Rule,Parts[P].Get(),Component,Row.Dynamics))
+            { Error=TEXT("A suspended piece could not establish its native body and joint before transition."); return false; }
             if (!Current()) return false;
         }
     }
@@ -209,7 +230,10 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::CheckAccessories(
             Mesh->GetCollisionEnabled()!=ECollisionEnabled::NoCollision || Mesh->IsSimulatingPhysics() ||
             !IsValid(Mesh->GetStaticMesh()) || Mesh->GetStaticMesh()!=Rule.Mesh.Get() ||
             Mesh->GetStaticMesh()->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString() ||
-            !Source || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error))
+            !Source || !Source->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error) ||
+            Rule.Suspension.bEnabled!=Row.Dynamics.IsValid() ||
+            (Row.Dynamics && (!Source->ValidateAsset(Rule.Suspension.PhysicalMaterial.ToSoftObjectPath(),Error) ||
+                !Row.Dynamics->Matches(Rule,Support,Mesh,true))))
         { Error=TEXT("A prepared accessory or its physical mount changed before handoff."); return false; }
     }
     return true;
@@ -240,6 +264,8 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::ProveAccessories(
         Proof->SetStringField(TEXT("part_id"),Rule.PartId.ToString());
         Proof->SetStringField(TEXT("socket"),Rule.Socket.ToString());
         Proof->SetStringField(TEXT("mounted_asset"),Rule.Mesh.ToSoftObjectPath().ToString());
+        if (Row.Dynamics)
+            Proof->SetStringField(TEXT("prepared_joint_material"),Rule.Suspension.PhysicalMaterial.ToSoftObjectPath().ToString());
         Evidence.Add(MakeShared<FJsonValueObject>(Proof));
     }
     Payload.SetArrayField(TEXT("prepared_accessories"),MoveTemp(Evidence));
@@ -253,7 +279,7 @@ bool UOGCharacterAppearanceComponent::AdoptPreparedAccessories(FVersionCandidate
     if (NativeEquipment) { Error=TEXT("Another equipment projection acquired the body during handoff."); return false; }
     NativeEquipment=MakeShared<FNativeEquipment>();
     for (const auto& Row:Stage.Accessories)
-        NativeEquipment->Visible.Add({{Row.Index,Row.Item},Row.Component.Get()});
+        NativeEquipment->Visible.Add({{Row.Index,Row.Item},Row.Component.Get(),Row.Dynamics});
     // Actor owns the components now. Keep hidden until RefreshNativeEquipment
     // re-reads the committed claim, exact item rule and actual constitution.
     Stage.Accessories.Reset();
@@ -267,7 +293,31 @@ void UOGCharacterAppearanceComponent::ClearNativeEquipment()
     if (!Previous) return;
     Previous->Cancel();
     auto Visible=MoveTemp(Previous->Visible);
-    for (const auto& Row:Visible) RemoveAccessory(Row.Component.Get());
+    for (const auto& Row:Visible) Row.Close();
+}
+
+void UOGCharacterAppearanceComponent::UpdateNativeEquipmentDynamics()
+{
+    if (!IsInGameThread() || bUpdatingEquipment || bReleasing || bInstalling || !NativeEquipment) return;
+    TGuardValue<bool> Update(bUpdatingEquipment,true);
+    const auto State=NativeEquipment;
+    const uint64 Body=PublicationSerial;
+    auto* Core=BoundCore.Get();
+    const bool bThermal=Core && Core->GetPerformanceTelemetry().Profile==EOGPerformanceProfile::Thermal30;
+    for (int32 I=State->Visible.Num()-1;I>=0;--I)
+    {
+        const auto Current=State->Visible[I];
+        if (!Current.Dynamics) continue;
+        const bool bGood=Core && Core->IsCoreReady() && ActiveAttachmentParent.IsValid() &&
+            Current.Dynamics->Update(bThermal,ActiveAttachmentParent.Get());
+        // A physics callback may have released the entire projection.
+        if (PublicationSerial!=Body || NativeEquipment!=State) return;
+        if (bGood) continue;
+        State->Visible.RemoveAt(I);
+        Current.Close();
+        if (PublicationSerial!=Body || NativeEquipment!=State) return;
+        NativeEquipmentStatus=TEXT("A suspended piece awaits a valid native body, support and joint.");
+    }
 }
 
 void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
@@ -388,7 +438,9 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
             const auto& Rule=Rules[I];
             if (!EquipmentAppearanceMatches(Rule,W.SlotId,Item)) continue;
             if (!Target(Rule)) { Unavailable=TEXT("A worn accessory has no present native support."); continue; }
-            if (!ActiveDefinitionLease->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error)) return;
+            if (!ActiveDefinitionLease->ValidateAsset(Rule.Mesh.ToSoftObjectPath(),Error) ||
+                (Rule.Suspension.bEnabled &&
+                    !ActiveDefinitionLease->ValidateAsset(Rule.Suspension.PhysicalMaterial.ToSoftObjectPath(),Error))) return;
             Selected.Add({I,Item.ItemId});
         }
     }
@@ -398,13 +450,16 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
         const auto* Component=Row.Component.Get();
         if (!Component || !Component->IsRegistered() || Component->GetOwner()!=Owner ||
             !Rules.IsValidIndex(Row.Selection.Index) || !Component->GetStaticMesh() ||
-            Component->GetCollisionEnabled()!=ECollisionEnabled::NoCollision || Component->GetGenerateOverlapEvents() ||
-            Component->IsSimulatingPhysics()) return false;
+            !Component->GetAttachChildren().IsEmpty() || Component->GetGenerateOverlapEvents()) return false;
         const auto& Rule=Rules[Row.Selection.Index];
         const auto* Parent=Target(Rule);
-        return Parent && Component->GetAttachParent()==Parent && Component->GetAttachSocketName()==Rule.Socket &&
+        if (!Parent || Rule.Suspension.bEnabled!=Row.Dynamics.IsValid() ||
+            Component->GetStaticMesh()!=Rule.Mesh.Get() ||
+            Component->GetStaticMesh()->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString()) return false;
+        if (Row.Dynamics) return Row.Dynamics->Matches(Rule,Parent,Component,false);
+        return Component->GetAttachParent()==Parent && Component->GetAttachSocketName()==Rule.Socket &&
             Component->GetRelativeTransform().Equals(Rule.SocketTransform) &&
-            Component->GetStaticMesh()->GetPathName()==Rule.Mesh.ToSoftObjectPath().ToString();
+            Component->GetCollisionEnabled()==ECollisionEnabled::NoCollision && !Component->IsSimulatingPhysics();
     };
     Selected.Sort([](const auto& A,const auto& B){return A.Index<B.Index;});
     for (int32 I=State->Visible.Num()-1;I>=0;--I)
@@ -420,9 +475,9 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
             if (!Current()) return;
             continue;
         }
-        auto Old=Row.Component;
+        const auto Old=Row;
         State->Visible.RemoveAt(I);
-        RemoveAccessory(Old.Get());
+        Old.Close();
         if (!Current()) return;
     }
     Trusted=true;
@@ -432,7 +487,12 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
     if (!State->Handle)
     {
         TArray<FSoftObjectPath> Paths;
-        for (const auto& Row:Selected) Paths.AddUnique(Rules[Row.Index].Mesh.ToSoftObjectPath());
+        for (const auto& Row:Selected)
+        {
+            const auto& Rule=Rules[Row.Index];
+            Paths.AddUnique(Rule.Mesh.ToSoftObjectPath());
+            if (Rule.Suspension.bEnabled) Paths.AddUnique(Rule.Suspension.PhysicalMaterial.ToSoftObjectPath());
+        }
         auto Request=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
         if (!Current()) { if (Request) Request->CancelHandle(); return; }
         if (!Request || Request->WasCanceled())
@@ -444,16 +504,23 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
     State->Loading.Reset();
     if (Loaded->WasCanceled() || !ActiveDefinitionLease->ValidateResidency(Error)) { Trusted=false; return; }
     TArray<FNativeEquipment::FVisible> Prepared;
-    ON_SCOPE_EXIT { for (const auto& Row:Prepared) RemoveAccessory(Row.Component.Get()); };
+    ON_SCOPE_EXIT { for (const auto& Row:Prepared) Row.Close(); };
     for (const auto& Selection:Selected)
     {
-        const auto& Rule=Rules[Selection.Index];
+        const auto Rule=Rules[Selection.Index]; // registration and Physics callbacks can replace the active body
         auto* Parent=Target(Rule); auto* Mesh=Rule.Mesh.Get();
         if (!Parent || !IsValid(Mesh) || Mesh->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString())
         { NativeEquipmentStatus=TEXT("A worn accessory source or its exact socket is unavailable."); return; }
         auto* Component=PrepareAccessory(Owner,Parent,Rule,Mesh);
         if (!Component) { NativeEquipmentStatus=TEXT("Could not allocate the native accessory."); return; }
-        Prepared.Add({Selection,Component});
+        auto& Row=Prepared.AddDefaulted_GetRef();
+        Row.Selection=Selection; Row.Component=Component;
+        if (!Current()) return;
+        if (!FOGNativeAccessoryDynamics::Prepare(Rule,Parent,Component,Row.Dynamics))
+        {
+            if (Current()) NativeEquipmentStatus=TEXT("The wearable requires its actual physical mesh, material and native constraint.");
+            return;
+        }
         if (!Current()) return;
     }
     for (const auto& Row:Prepared) if (!Exact(Row))
@@ -462,7 +529,11 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
     for (const auto& Row:Prepared)
     {
         auto* Component=Row.Component.Get();
-        Component->SetHiddenInGame(false); Component->SetVisibility(true);
+        if (!IsValid(Component)) return;
+        Component->SetHiddenInGame(false);
+        if (!Current() || !Row.Component.IsValid()) return;
+        Component->SetVisibility(true);
+        if (!Current() || !Row.Component.IsValid()) return;
     }
     State->Visible.Append(MoveTemp(Prepared));
     Prepared.Reset();

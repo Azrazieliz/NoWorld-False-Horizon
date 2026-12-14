@@ -227,6 +227,7 @@ private:
     bool OwnsNativeAccessory(const USceneComponent* Component) const;
     bool AdoptPreparedAccessories(FVersionCandidate& Stage,FString& Error);
     void RefreshNativeEquipment();
+    void UpdateNativeEquipmentDynamics();
     void ClearNativeEquipment();
 
     UOGCharacterAppearanceDefinition* FindDefinition(

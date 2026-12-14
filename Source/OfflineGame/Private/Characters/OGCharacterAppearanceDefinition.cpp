@@ -167,6 +167,17 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 !PartIds.Contains(Entry.PartId) || Entry.Socket.IsNone() ||
                 !ValidTransform(Entry.SocketTransform) || !IsGameAsset(Entry.Mesh.ToSoftObjectPath()))
                 return FailAppearanceContract(OutError,TEXT("A worn accessory requires exact item and slot selectors, a real part/socket, mesh and transform."));
+            const auto& Motion=Entry.Suspension;
+            const auto Angle=[](float Value){return FMath::IsFinite(Value) && Value>=0.f && Value<=180.f;};
+            if ((!Motion.bEnabled && !(Motion==FOGCharacterAccessorySuspension())) ||
+                (Motion.bEnabled && (!IsGameAsset(Motion.PhysicalMaterial.ToSoftObjectPath()) ||
+                    !Angle(Motion.Swing1Degrees) || !Angle(Motion.Swing2Degrees) || !Angle(Motion.TwistDegrees) ||
+                    (Motion.Swing1Degrees==0.f && Motion.Swing2Degrees==0.f && Motion.TwistDegrees==0.f) ||
+                    !FMath::IsFinite(Motion.LinearDamping) || Motion.LinearDamping<0.f ||
+                    !FMath::IsFinite(Motion.AngularDamping) || Motion.AngularDamping<0.f ||
+                    !FMath::IsFinite(Motion.MaximumPinTravelCm) || Motion.MaximumPinTravelCm<=0.f ||
+                    Motion.MaximumLOD<INDEX_NONE)))
+                return FailAppearanceContract(OutError,TEXT("Wearable suspension needs a pinned physical material, angular limits, damping and a finite support envelope."));
             for (int32 Prior=0;Prior<I;++Prior)
             {
                 const auto& Other=Row.Equipment[Prior];

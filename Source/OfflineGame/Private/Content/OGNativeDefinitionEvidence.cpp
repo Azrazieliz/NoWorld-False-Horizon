@@ -217,6 +217,23 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     FRows Placement;
                     for (const double V:{T.X,T.Y,T.Z,Q.X,Q.Y,Q.Z,Q.W,S.X,S.Y,S.Z})
                         Placement.Add(MakeShared<FJsonValueNumber>(V));
+                    const auto& Suspend=Attachment.Suspension;
+                    if (Suspend.bEnabled)
+                    {
+                        auto Options=MakeShared<FJsonObject>();
+                        Options->SetStringField(TEXT("physical_material"),Suspend.PhysicalMaterial.ToSoftObjectPath().ToString());
+                        Options->SetNumberField(TEXT("swing1_degrees"),Suspend.Swing1Degrees);
+                        Options->SetNumberField(TEXT("swing2_degrees"),Suspend.Swing2Degrees);
+                        Options->SetNumberField(TEXT("twist_degrees"),Suspend.TwistDegrees);
+                        Options->SetNumberField(TEXT("linear_damping"),Suspend.LinearDamping);
+                        Options->SetNumberField(TEXT("angular_damping"),Suspend.AngularDamping);
+                        Options->SetNumberField(TEXT("maximum_pin_travel_cm"),Suspend.MaximumPinTravelCm);
+                        Options->SetBoolField(TEXT("collide_world_static"),Suspend.bCollideWorldStatic);
+                        Options->SetNumberField(TEXT("maximum_lod"),Suspend.MaximumLOD);
+                        Options->SetBoolField(TEXT("suspend_offscreen"),Suspend.bSuspendOffscreen);
+                        Options->SetBoolField(TEXT("suspend_thermal"),Suspend.bSuspendInThermalProfile);
+                        Item->SetObjectField(TEXT("native_suspension"),Options);
+                    }
                     Item->SetArrayField(TEXT("local_xyz_quat_xyzw_scale_xyz"),Placement); Add(Accessories,Item);
                 }
                 Row->SetArrayField(TEXT("equipment_attachments"),Accessories);

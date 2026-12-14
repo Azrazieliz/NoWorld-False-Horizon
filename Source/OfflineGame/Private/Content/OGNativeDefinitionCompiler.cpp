@@ -32,6 +32,8 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGNativeArticulation.h"
+#include "Characters/OGNativeAccessoryDynamics.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Characters/OGNativeCharacterDetail.h"
 #include "Characters/OGNativeCharacterSurface.h"
 #include "Runtime/OGNarrativePresentation.h"
@@ -411,6 +413,14 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 if (!Art || Art->GetPathName()!=Path || Art->GetOutermost()->IsDirty() ||
                     !OGNativeAttachment::Source(Mesh,Entry.Socket))
                     return Fail(Error,TEXT("Worn accessories require the exact clean native mesh and an actual source socket or bone."));
+                if (Entry.Suspension.bEnabled)
+                {
+                    const auto Surface=Entry.Suspension.PhysicalMaterial.ToSoftObjectPath();
+                    if (!Surface.IsValid() || !Compiler.Reference(Surface.ToString(),Error)) return false;
+                    const auto* Material=Entry.Suspension.PhysicalMaterial.LoadSynchronous();
+                    if (!FOGNativeAccessoryDynamics::ValidSource(Entry,Art,Material) || Material->GetOutermost()->IsDirty())
+                        return Fail(Error,TEXT("A suspended piece requires a clean physical material and imported simple collision shapes."));
+                }
             }
             for (const auto& Pair:Part.MaterialOverrides)
             {

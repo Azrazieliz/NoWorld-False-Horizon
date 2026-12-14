@@ -7,6 +7,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 struct FOGVersionMechanicsReview;
+struct FOGNativeAccessoryDynamics;
 class FJsonObject;
 class UOGSharedPoseAdaptationDefinition;
 class UOGSharedPoseAdaptationReceiver;
@@ -29,6 +30,7 @@ struct UOGCharacterAppearanceComponent::FVersionCandidate
         int32 Index=INDEX_NONE;
         FOGEntityId Item;
         TStrongObjectPtr<UStaticMeshComponent> Component;
+        TSharedPtr<FOGNativeAccessoryDynamics> Dynamics;
     };
     TArray<FAccessory> Accessories;
     struct FPhase

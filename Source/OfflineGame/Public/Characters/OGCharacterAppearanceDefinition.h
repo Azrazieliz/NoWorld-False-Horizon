@@ -12,6 +12,7 @@ class UStaticMesh;
 class USkeleton;
 class UMaterialInterface;
 class UPhysicsAsset;
+class UPhysicalMaterial;
 class UOGSharedMotionLibrary;
 
 /** Values derived from the exact body's canonical presentation, not an
@@ -277,6 +278,40 @@ struct OFFLINEGAME_API FOGCharacterSemanticExpression
     TArray<FOGCharacterExpressionJoint> Joints;
 };
 
+/** Optional one-way native suspension for a decorative worn piece. Its
+ * measured parent socket IS the hinge frame. Only the imported simple
+ * collision mesh and declared physical material may supply inertia. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterAccessorySuspension
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bEnabled=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<UPhysicalMaterial> PhysicalMaterial;
+    /** Zero locks this axis. No implied limits on undeclared wearables. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Swing1Degrees=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Swing2Degrees=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TwistDegrees=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float LinearDamping=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float AngularDamping=0.f;
+    /** Discontinuities beyond the measured mounting envelope reset at
+     * the new socket instead of flinging a simulated object across space. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumPinTravelCm=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCollideWorldStatic=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumLOD=INDEX_NONE;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuspendOffscreen=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuspendInThermalProfile=true;
+
+    bool operator==(const FOGCharacterAccessorySuspension& B) const
+    {
+        return bEnabled==B.bEnabled && PhysicalMaterial.ToSoftObjectPath()==B.PhysicalMaterial.ToSoftObjectPath() &&
+            Swing1Degrees==B.Swing1Degrees && Swing2Degrees==B.Swing2Degrees && TwistDegrees==B.TwistDegrees &&
+            LinearDamping==B.LinearDamping && AngularDamping==B.AngularDamping && MaximumPinTravelCm==B.MaximumPinTravelCm &&
+            bCollideWorldStatic==B.bCollideWorldStatic && MaximumLOD==B.MaximumLOD &&
+            bSuspendOffscreen==B.bSuspendOffscreen && bSuspendInThermalProfile==B.bSuspendInThermalProfile;
+    }
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterEquipmentAppearance
 {
@@ -292,6 +327,7 @@ struct OFFLINEGAME_API FOGCharacterEquipmentAppearance
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FName Socket=NAME_None;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") TSoftObjectPtr<UStaticMesh> Mesh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FTransform SocketTransform=FTransform::Identity;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGCharacterAccessorySuspension Suspension;
 };
 
 USTRUCT(BlueprintType)

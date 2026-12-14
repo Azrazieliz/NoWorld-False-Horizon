@@ -1560,6 +1560,8 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
                 FOGPerformanceTelemetrySnapshot(),DeltaTime,bCanonicalWithheld || bPrivacyWithheld);
             UpdateNativeCloth();
         }
+        if (NativeEquipment && bOwnedBound && !bCanonicalWithheld && !bPrivacyWithheld)
+            UpdateNativeEquipmentDynamics();
         if (ActiveArticulation && bOwnedBound && !bCanonicalWithheld && !bPrivacyWithheld)
         {
             FString Failure;
