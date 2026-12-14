@@ -439,13 +439,6 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
         Error = TEXT("The selected authored Dispatch was not canonically issued.");
         return false;
     }
-    if (Clock.IsResolvingGameplayAction())
-    {
-        FOGCanonicalDueActionRegistration Registration;
-        Registration.ScheduleId = Issued.ScheduleId; Registration.ResolverKey = ResolverKey;
-        Registration.ScopeId = Order.OwnerEntityId;
-        return Clock.StageGameplayDueAction(Registration, Error);
-    }
     return Clock.RegisterDueAction(Issued.ScheduleId, ResolverKey, Order.OwnerEntityId, 0, 0, false, false, Error);
 }
 }
@@ -900,6 +893,20 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
             !Store.TryReadDispatch(Id,Found,Order,Error) || !Found || Order.OwnerEntityId!=Quote.RulerId ||
             Order.ParticipantEntityIds!=Quote.ParticipantIds)
         { if (Error.IsEmpty()) Error=TEXT("Request belongs to a different dispatch."); return Rollback(); }
+        if (bNestedExecution)
+        {
+            // A standing order can retry inside a Director resolution. Keep
+            // this savepoint open until the clock accepts that exact deadline;
+            // a standalone recovery would try to take the root transaction.
+            FOGWorldDirectorScheduleRecord Issued;
+            if (!FindIssuedDeadline(Store, Order, Issued, Error) || !Issued.ScheduleId.IsValid() ||
+                !Clock.CommitNestedTransactionWithDueActions({Issued.ScheduleId},ResolverKey,Order.OwnerEntityId,Error))
+            {
+                if (Error.IsEmpty()) Error=TEXT("This order has no recoverable deadline.");
+                return Rollback();
+            }
+            return true;
+        }
         if (!Store.CommitTransaction(Error)) return Rollback();
         return RegisterOrder(Store,Clock,Order,Error);
     }

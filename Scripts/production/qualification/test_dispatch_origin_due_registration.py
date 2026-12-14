@@ -22,6 +22,11 @@ class DispatchOriginDeadlineTests(unittest.TestCase):
         attach = src.split("::AttachClock(", 1)[1].split("::Resolve(", 1)[0]
         self.assertIn("return RegisterOrder(Store,Clock,Order,Error);", start)
         self.assertIn("!RegisterOrder(Store,Clock,Order,Error,false)", attach)
+        replay = start.split("if (bNestedExecution)", 1)[1].split("return RegisterOrder(", 1)[0]
+        self.assertIn("FindIssuedDeadline(Store, Order, Issued, Error)", replay)
+        self.assertLess(replay.index("Clock.CommitNestedTransactionWithDueActions({Issued.ScheduleId},ResolverKey,Order.OwnerEntityId,Error)"),
+                        replay.index("Store.CommitTransaction(Error)"))
+        self.assertNotIn("Clock.StageGameplayDueAction(", src)
 
 
 if __name__ == "__main__":
