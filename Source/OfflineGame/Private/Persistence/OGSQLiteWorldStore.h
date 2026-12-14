@@ -444,6 +444,7 @@ public:
     virtual bool ListWorldEventsPage(const FOGEntityId&, FName, bool, int32,
         const FOGWorldEventCursor&, TArray<FOGWorldEvent>&, FOGWorldEventCursor&, FString&) const override;
     virtual bool ListWorldEventsAfterEvent(const FOGEntityId&,int32,TArray<FOGWorldEvent>&,FString&) const override;
+    virtual bool WasEventAppendedBefore(const FOGEntityId&,const FOGEntityId&,bool&,bool&,FString&) const override;
 
     virtual bool BackupTo(const FString&, FString&) override;
     virtual bool RestoreFrom(const FString&, FString&) override;

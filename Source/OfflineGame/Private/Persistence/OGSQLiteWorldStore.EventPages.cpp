@@ -52,6 +52,30 @@ bool FOGSQLiteWorldStore::ListWorldEventsAfterEvent(const FOGEntityId& After,int
     sqlite3_finalize(Statement); return true;
 }
 
+bool FOGSQLiteWorldStore::WasEventAppendedBefore(const FOGEntityId& Earlier,const FOGEntityId& Later,
+    bool& bComparable,bool& bBefore,FString& Error) const
+{
+    bComparable=false; bBefore=false; Error.Reset();
+    if (!Database) { Error=TEXT("Receipt order requires an open World."); return false; }
+    if (!Earlier.IsValid() || !Later.IsValid()) return true;
+    // Same append authority as ListWorldEventsAfterEvent. Both lookups occur
+    // in the same statement. No row number crosses the store boundary.
+    const char* Sql="SELECT a.rowid<b.rowid FROM world_events AS a, world_events AS b "
+        "WHERE a.event_id=?1 AND b.event_id=?2;";
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare receipt precedence")); return false; }
+    const auto Fail=[&](){Error=LastError(TEXT("Read receipt precedence")); sqlite3_finalize(Statement); return false;};
+    if (!EventPageBindText(Statement,1,Earlier.ToString()) || !EventPageBindText(Statement,2,Later.ToString())) return Fail();
+    const int32 Result=sqlite3_step(Statement);
+    if (Result==SQLITE_DONE) { sqlite3_finalize(Statement); return true; }
+    if (Result!=SQLITE_ROW || sqlite3_column_type(Statement,0)!=SQLITE_INTEGER) return Fail();
+    const bool Before=sqlite3_column_int(Statement,0)!=0;
+    if (sqlite3_step(Statement)!=SQLITE_DONE) return Fail();
+    sqlite3_finalize(Statement);
+    bComparable=true; bBefore=Before; return true;
+}
+
 bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName Type,
     bool bChronicleOnly, int32 Limit, const FOGWorldEventCursor& Before,
     TArray<FOGWorldEvent>& Out, FOGWorldEventCursor& Next, FString& Error) const

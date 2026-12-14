@@ -23,6 +23,11 @@ public:
         int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,bool& bComplete,FString& Error,
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers=nullptr,
         const FOGEntityId& OnlyAdmission=FOGEntityId(),int32 AdditionalDiscoveryEvidence=0) const;
+    /** For an already witness-filtered observation only. Returns no value
+     * when the actual definition, chronology or discovery scope does not
+     * match. Never copies author meaning or catalogue receipts to a person. */
+    bool DiscoverObserved(const FOGContentId& DescriptorId,const FString& System,const FString& ObservedId,
+        FName FactKey,const FOGEntityId& ObservedReceipt,int64 Tick,TSharedPtr<FJsonObject>& Value,FString& Error) const;
     /** Rechecks current admission, exact source revision and canonical
      * prospective restrictions for a selected content operand. */
     bool ResolveOperand(const FOGEntityId& Admission,const FString& ExpectedRevision,

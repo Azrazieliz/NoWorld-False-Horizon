@@ -4,6 +4,7 @@
 #include "OGIndividualProvenance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
+#include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -517,6 +518,26 @@ bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& S
 
 using namespace OGKnowledge;
 
+namespace OGKnowledge
+{
+bool SemanticObservation(const UOGKnowledgeObservationDefinition& D,const TSharedPtr<FJsonObject>& Instruction,
+    FOGContentId& Descriptor,FString& System,FString& Error)
+{
+    Descriptor={}; System.Reset(); FString Schema,Name;
+    if (!D.bUseAuthoredPerception || !Instruction || !Instruction->TryGetStringField(TEXT("schema"),Schema) ||
+        Schema!=TEXT("noworld.observed-semantic-content.v1")) return true;
+    if (Instruction->Values.Num()!=3 || !Instruction->TryGetStringField(TEXT("descriptor_id"),Name) ||
+        !FOGContentId(Name).IsValid() || !Instruction->TryGetStringField(TEXT("definition_system"),System) ||
+        System.IsEmpty() || System.Len()>=NAME_SIZE || !D.CompleteTurnPerceptionCapability.IsNone() ||
+        D.SourceValuePath.IsEmpty() || D.SourceValuePath.StartsWith(TEXT(".")) || D.SourceValuePath.EndsWith(TEXT(".")) ||
+        D.SourceValuePath.Contains(TEXT("..")) || (!D.bRequireDirectWitness && D.WitnessEntityPath.IsEmpty()) ||
+        D.FactKey==TEXT("combat.model") || D.FactKey==TEXT("narrative.assertion") ||
+        D.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
+    { Error=TEXT("Semantic observation needs a witnessed definition field and an exact discoverable descriptor."); return false; }
+    Descriptor=FOGContentId(Name); return true;
+}
+}
+
 bool UOGKnowledgeBeliefPolicyDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
@@ -541,10 +562,32 @@ bool UOGKnowledgeObservationDefinition::ValidateDefinition_Implementation(FStrin
         !FOGStrategicRuleExecution::ValidatePredicate(PerceptionEligibilityJson,Error) ||
         (bUseAuthoredPerception && !Parse(PerceivedValueJson,Perceived,Error)))
     { if (Error.IsEmpty()) Error=TEXT("Observation needs actual event kinds, perception conditions and an authored epistemic result."); return false; }
-    return true;
+    FOGContentId Descriptor; FString SourceSystem;
+    return SemanticObservation(*this,Perceived,Descriptor,SourceSystem,Error);
 }
 void UOGKnowledgeObservationDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
-{ Super::CollectRequiredDefinitions(Out); Reference(Out,UOGKnowledgeBeliefPolicyDefinition::SystemId(),BeliefPolicyId); }
+{
+    Super::CollectRequiredDefinitions(Out);
+    Reference(Out,UOGKnowledgeBeliefPolicyDefinition::SystemId(),BeliefPolicyId);
+    TSharedPtr<FJsonObject> Instruction; FOGContentId Descriptor; FString SourceSystem,Ignored;
+    if (bUseAuthoredPerception && Parse(PerceivedValueJson,Instruction,Ignored) &&
+        SemanticObservation(*this,Instruction,Descriptor,SourceSystem,Ignored) && Descriptor.IsValid())
+        Reference(Out,UOGIntelligenceContentDefinition::DefinitionSystem(),Descriptor);
+}
+bool UOGKnowledgeObservationDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    if (!Super::ValidateResolvedReferences(Resolve,Error)) return false;
+    if (!bUseAuthoredPerception) return true;
+    TSharedPtr<FJsonObject> Instruction; FOGContentId Descriptor; FString SourceSystem;
+    if (!Parse(PerceivedValueJson,Instruction,Error) || !SemanticObservation(*this,Instruction,Descriptor,SourceSystem,Error)) return false;
+    if (!Descriptor.IsValid()) return true;
+    const auto* Target=Cast<UOGIntelligenceContentDefinition>(Resolve(UOGIntelligenceContentDefinition::DefinitionSystem(),Descriptor));
+    if (!Target || Target->DefinitionId!=Descriptor || !Target->DiscoveryFactKeys.Contains(FactKey) ||
+        !Target->Subject.System.ToString().Equals(SourceSystem,ESearchCase::CaseSensitive) ||
+        (Target->Subject.System==SystemId() && Target->Subject.Id==DefinitionId))
+    { Error=TEXT("The observation and semantic source do not authorize the same discovery."); return false; }
+    return true;
+}
 bool UOGKnowledgeCommunicationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
@@ -741,7 +784,19 @@ bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer
     if (!FOGStrategicRuleExecution::Evaluate(Store,D->PerceptionEligibilityJson,C,Perceived,Error)) return false;
     if (!Perceived) return Tx.Commit();
     TSharedPtr<FJsonObject> Value,PolicyState;
-    if (D->bUseAuthoredPerception) { if (!Parse(D->PerceivedValueJson,Value,Error)) return false; }
+    if (D->bUseAuthoredPerception)
+    {
+        FOGContentId Descriptor; FString SourceSystem;
+        if (!Parse(D->PerceivedValueJson,Value,Error) || !SemanticObservation(*D,Value,Descriptor,SourceSystem,Error)) return false;
+        if (Descriptor.IsValid())
+        {
+            const auto Observed=Path(SourceValue,D->SourceValuePath); FString ObservedId;
+            if (!Observed || Observed->Type!=EJson::String || !Observed->TryGetString(ObservedId)) return Tx.Commit();
+            if (!FOGIntelligenceContentAdmissionService(Store,Host).DiscoverObserved(
+                    Descriptor,SourceSystem,ObservedId,D->FactKey,SourceId,Tick,Value,Error)) return false;
+            if (!Value) return Tx.Commit();
+        }
+    }
     else
     {
         const auto V=Path(SourceValue,D->SourceValuePath); if (!V) return Tx.Commit();

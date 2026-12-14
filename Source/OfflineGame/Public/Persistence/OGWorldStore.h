@@ -623,6 +623,31 @@ public:
     {
         Out.Reset(); Error=TEXT("This World store does not support durable canonical receipt ingestion."); return false;
     }
+    /** Strict append order of two retained receipts, including equal-tick
+     * events. This does not infer a World-time relation or chronology from
+     * UUIDs. Missing history returns bComparable=false, never a reversal. */
+    virtual bool WasEventAppendedBefore(const FOGEntityId& Earlier,const FOGEntityId& Later,
+        bool& bComparable,bool& bBefore,FString& Error) const
+    {
+        bComparable=false; bBefore=false; Error.Reset();
+        if (!Earlier.IsValid() || !Later.IsValid()) return true;
+        FOGEntityId Cursor; bool EarlierSeen=false,LaterSeen=false;
+        for (;;)
+        {
+            TArray<FOGWorldEvent> Page;
+            if (!ListWorldEventsAfterEvent(Cursor,64,Page,Error)) return false;
+            if (Page.IsEmpty()) return true;
+            for (const auto& Event:Page)
+            {
+                if (!Event.EventId.IsValid() || Event.EventId==Cursor)
+                { Error=TEXT("Canonical receipt order has no advancing key."); return false; }
+                Cursor=Event.EventId;
+                EarlierSeen|=Cursor==Earlier; LaterSeen|=Cursor==Later;
+                if (EarlierSeen && LaterSeen)
+                { bComparable=true; bBefore=Earlier!=Later && Cursor==Later; return true; }
+            }
+        }
+    }
     /** Optional bounded keyset paging for gameplay evidence beyond the newest window. */
     virtual bool ListWorldEventsPage(const FOGEntityId& Entity, FName Type, bool bChronicleOnly,
         int32 Limit, const FOGWorldEventCursor& Before, TArray<FOGWorldEvent>& Out,

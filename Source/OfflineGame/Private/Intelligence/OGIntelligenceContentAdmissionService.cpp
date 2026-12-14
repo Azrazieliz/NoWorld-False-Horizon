@@ -312,6 +312,47 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
     return true;
 }
 
+bool FOGIntelligenceContentAdmissionService::DiscoverObserved(const FOGContentId& DescriptorId,
+    const FString& System,const FString& ObservedId,FName FactKey,const FOGEntityId& ObservedReceipt,
+    int64 Tick,FObject& Value,FString& Error) const
+{
+    Value.Reset();
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Descriptor=Library?Cast<UOGIntelligenceContentDefinition>(
+        Library->Resolve(UOGIntelligenceContentDefinition::DefinitionSystem(),DescriptorId)):nullptr;
+    if (!Descriptor || Descriptor->DefinitionId!=DescriptorId || FactKey.IsNone() ||
+        !Descriptor->DiscoveryFactKeys.Contains(FactKey) ||
+        !Descriptor->Subject.System.ToString().Equals(System,ESearchCase::CaseSensitive) ||
+        !Descriptor->Subject.Id.ToString().Equals(ObservedId,ESearchCase::CaseSensitive)) return true;
+    const auto Admission=AdmissionId(DescriptorId);
+    bool Found=false; FObject State; int64 Changed=0;
+    if (!Read(Store,Admission,State,Found,Error)) return false;
+    if (!Found || !Active(State)) return true;
+    FOGWorldEvent Observation;
+    if (!Store.TryReadWorldEvent(ObservedReceipt,Found,Observation,Error)) return false;
+    if (!Found || Observation.EventId!=ObservedReceipt || Observation.WorldTick<0 || Observation.WorldTick>Tick ||
+        !ExactTick(State,TEXT("changed_tick"),Changed) || Observation.WorldTick<Changed) return true;
+    if (!VerifiedAdmission(Store,Admission,State,Tick,Error)) return false;
+    FGuid Guid; bool Comparable=false,Before=false;
+    if (!FGuid::Parse(State->GetStringField(TEXT("availability_receipt_id")),Guid) || !Guid.IsValid()) return false;
+    // A later installation cannot turn an old observation into discovery,
+    // even when a paused World gives both receipts the very same tick.
+    if (!Store.WasEventAppendedBefore(FOGEntityId(Guid),ObservedReceipt,Comparable,Before,Error)) return false;
+    if (!Comparable || !Before) return true;
+    FString Revision; FObject Snapshot;
+    if (!Source(Store,Host,*Descriptor,Snapshot,Revision,Error)) return false;
+    if (!State->GetStringField(TEXT("semantic_revision")).Equals(Revision,ESearchCase::CaseSensitive) ||
+        !State->GetStringField(TEXT("descriptor_id")).Equals(DescriptorId.ToString(),ESearchCase::CaseSensitive) ||
+        !State->GetStringField(TEXT("definition_system")).Equals(System,ESearchCase::CaseSensitive) ||
+        !State->GetStringField(TEXT("definition_id")).Equals(ObservedId,ESearchCase::CaseSensitive)) return true;
+    Value=MakeShared<FJsonObject>();
+    Value->SetStringField(TEXT("schema"),TEXT("noworld.subjective-semantic-discovery.v1"));
+    Value->SetStringField(TEXT("definition_system"),System);
+    Value->SetStringField(TEXT("definition_id"),ObservedId);
+    Value->SetStringField(TEXT("semantic_revision"),Revision);
+    return true;
+}
+
 bool FOGIntelligenceContentAdmissionService::ResolveOperand(const FOGEntityId& Admission,const FString& ExpectedRevision,
     bool bProspectiveIntroduction,const FOGStrategicRuleContext& Context,FOGContentId& Out,FString& Error) const
 {

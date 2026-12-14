@@ -54,7 +54,9 @@ public:
     /** Empty selects the real producer's primary entity. Otherwise an exact payload identity field. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SubjectField;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SourceValuePath;
-    /** Authored misperception/interpretation is still a belief, never a truth mutation. */
+    /** Authored misperception/interpretation is still a belief, never a truth mutation.
+     * noworld.observed-semantic-content.v1 instead binds a descriptor_id and
+     * definition_system to the actual definition at SourceValuePath. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseAuthoredPerception=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PerceivedValueJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireDirectWitness=true;
@@ -70,6 +72,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MemorySalienceBps=0;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };
 
 /** Physical, institutional, technological and exceptional channels supply their own law. */
