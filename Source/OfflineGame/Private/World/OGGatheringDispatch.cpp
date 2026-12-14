@@ -3,7 +3,6 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
-#include "Progression/OGCharacterProgressionService.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGReportService.h"
 #include "Serialization/JsonReader.h"
@@ -15,7 +14,6 @@
 #include "World/OGWorldExplorationService.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
-#include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGCharacterWorldStateService.h"
 
@@ -727,13 +725,8 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     if (!bGathering)
     {
         bool Qualified=false;
-        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Out,Tick,Qualified,Error)) return false;
-        if (!Qualified)
-        {
-            Out.Reason=FString::Printf(TEXT("This order requires %d participants with the authored capability."),
-                Definition.MinimumQualifiedParticipants);
-            return true;
-        }
+        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Out,Tick,Qualified,Error,&Out.Reason)) return false;
+        if (!Qualified) return true;
     }
     FString Key=Out.DefinitionId.ToString()+TEXT("|")+Out.RulerId.ToString()+TEXT("|")+Out.TerritoryId.ToString()+
         TEXT("|")+Out.LocationId.ToString()+TEXT("|")+Out.ParticipantId.ToString()+TEXT("|")+Out.ResourceId.ToString()+
@@ -852,69 +845,11 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
         if (Out.Reason.IsEmpty()) Out.Reason = TEXT("No available participant meets this collection's actual requirements.");
         return true;
     }
-    TArray<int32> Required;
-    Required.Add(Definition.MinimumPartySize);
-    const bool NeedsSkill = !Definition.RequiredParticipantSkillId.IsEmpty();
-    if (NeedsSkill) Required.Add(Definition.MinimumQualifiedParticipants);
-    TArray<const FOGAuthoredDispatchObjective*> Objectives;
-    for (const auto& Objective : Definition.Objectives)
-        if (Objective.bMandatory && !Objective.ParticipantRequirementJson.IsEmpty())
-        { Objectives.Add(&Objective); Required.Add(Objective.MinimumQualifiedParticipants); }
-    TArray<TArray<int32>> Coverage;
-    FOGStrategicRuleContext Context;
-    if (!OGDispatchAuthored::BuildContext(Store,Ruler,Territory,Definition.LocationId,
-        Definition.TargetLocationId,{},Tick,Context,Error)) return false;
-    for (const auto& Participant : Available)
-    {
-        TArray<int32> Axes; Axes.Add(1);
-        if (NeedsSkill)
-        {
-            TArray<FOGEntitySkillRecord> Skills; bool Skilled = false;
-            if (!Store.ListEntitySkills(Participant, Skills, Error)) return false;
-            const auto* Skill = Skills.FindByPredicate([&](const auto& Row)
-                { return Row.OwnerEntityId == Participant && Row.SkillId == Definition.RequiredParticipantSkillId; });
-            if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(*Skill,
-                Definition.RequiredParticipantSkillState, Tick, Skilled, Error)) return false;
-            Axes.Add(Skilled ? 1 : 0);
-        }
-        Context.ActorId = Participant;
-        for (const auto* Objective : Objectives)
-        {
-            bool Qualified = false;
-            if (!FOGStrategicRuleExecution::Evaluate(Store, Objective->ParticipantRequirementJson, Context, Qualified, Error)) return false;
-            Axes.Add(Qualified ? 1 : 0);
-        }
-        Coverage.Add(MoveTemp(Axes));
-    }
-    TArray<TArray<int32>> Remaining;
-    Remaining.SetNum(Available.Num() + 1);
-    Remaining.Last().Init(0, Required.Num());
-    for (int32 Index = Available.Num() - 1; Index >= 0; --Index)
-    {
-        Remaining[Index] = Remaining[Index + 1];
-        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Remaining[Index][Axis] += Coverage[Index][Axis];
-    }
-    TArray<int32> Counts; Counts.Init(0, Required.Num());
     TArray<FOGEntityId> Selected;
-    // Exact feasibility with suffix pruning avoids a heuristic power score.
-    // All bounds come from the installed mission and the real available roster.
-    TFunction<bool(int32, int32)> Search = [&](int32 Index, int32 Slots)
-    {
-        if (Available.Num() - Index < Slots) return false;
-        for (int32 Axis = 0; Axis < Required.Num(); ++Axis)
-            if (Counts[Axis] + FMath::Min(Slots, Remaining[Index][Axis]) < Required[Axis]) return false;
-        if (Slots == 0) return true;
-        if (Index >= Available.Num()) return false;
-        Selected.Add(Available[Index]);
-        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Counts[Axis] += Coverage[Index][Axis];
-        if (Search(Index + 1, Slots - 1)) return true;
-        Selected.Pop();
-        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Counts[Axis] -= Coverage[Index][Axis];
-        return Search(Index + 1, Slots);
-    };
-    for (int32 Size = Definition.MinimumPartySize; Size <= FMath::Min(Definition.MaximumPartySize, Available.Num()); ++Size)
-        if (Search(0, Size)) return PreviewParty(Definition, Ruler, Territory, Selected, Tick, Out, Error);
-    Out.Reason = TEXT("The available roster cannot satisfy the mandatory mission capabilities within its authored party size.");
+    if (!OGDispatchAuthored::SelectOrderedParty(Store,Definition,Ruler,Territory,Tick,Available,Selected,Error))
+        return false;
+    if (!Selected.IsEmpty()) return PreviewParty(Definition,Ruler,Territory,Selected,Tick,Out,Error);
+    Out.Reason=TEXT("No available group meets all of this order's party and role requirements.");
     return true;
 }
 

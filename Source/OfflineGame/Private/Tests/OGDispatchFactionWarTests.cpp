@@ -867,6 +867,66 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDispatchOrderedRoleTest,
+    "OfflineGame.WorldState.Dispatch.SelectsActualOrderedRolesWithoutInventingPartyMembers",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDispatchOrderedRoleTest::RunTest(const FString&)
+{
+    const FString Directory=MakeStrategyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const auto Ruler=FOGEntityId::NewId(),Territory=FOGEntityId::NewId(),Site=FOGEntityId::NewId();
+    const auto Courier=FOGEntityId::NewId(),Guide=FOGEntityId::NewId(),Bystander=FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("dispatch-roles.db")),Error) ||
+        !PersistEntity(Store,Ruler,TEXT("ruler"),Error) || !PersistEntity(Store,Territory,TEXT("territory"),Error) ||
+        !PersistEntity(Store,Site,TEXT("location"),Error) || !PersistEntity(Store,Courier,TEXT("npc"),Error) ||
+        !PersistEntity(Store,Guide,TEXT("npc"),Error) || !PersistEntity(Store,Bystander,TEXT("npc"),Error) ||
+        !Store.SetResourceBalance(Guide,FOGContentId(TEXT("test:map")),1,Error) ||
+        !Store.SetResourceBalance(Courier,FOGContentId(TEXT("test:letter")),1,Error)) return false;
+    auto* Definition=NewObject<UOGGatheringDispatchDefinition>();
+    Definition->LocationId=Definition->TargetLocationId=Site;
+    Definition->MaximumPartySize=3;
+    auto& Objective=Definition->Objectives.AddDefaulted_GetRef();
+    Objective.ObjectiveId=FOGContentId(TEXT("test:delivery"));
+    Objective.MinimumQualifiedParticipants=1;
+    Objective.ParticipantRequirementJson=TEXT("{\"all\":[")
+        TEXT("{\"source\":\"resource\",\"entity\":\"actor\",\"id\":\"test:letter\",\"op\":\"gte\",\"value\":\"1\"},")
+        TEXT("{\"source\":\"resource\",\"entity\":\"participant_1\",\"id\":\"test:map\",\"op\":\"gte\",\"value\":\"1\"}]}");
+    OGDispatchAuthored::FPartyShape Shape;
+    TestTrue(TEXT("A named second slot requires two real participants"),
+        OGDispatchAuthored::DescribePartyShape(*Definition,Shape,Error) && Shape.Minimum==2 &&
+        Shape.QualificationSlots.Num()==1 && Shape.QualificationSlots[0]==1);
+    TArray<FOGEntityId> Selected;
+    TestTrue(TEXT("The guide occupies slot one even when offered first; the courier supplies the other requirement"),
+        OGDispatchAuthored::SelectOrderedParty(Store,*Definition,Ruler,Territory,1,{Guide,Bystander,Courier},Selected,Error) &&
+        Selected.Num()==2 && Selected[0]==Courier && Selected[1]==Guide);
+    FOGGatheringDispatchQuote Quote;
+    Quote.RulerId=Ruler;
+    Quote.TerritoryId=Territory;
+    Quote.ParticipantIds=Selected;
+    bool Qualified=false;
+    TestTrue(TEXT("Explicit confirmation sees the same roles as selection"),
+        OGDispatchAuthored::CheckQualification(Store,*Definition,Quote,1,Qualified,Error) && Qualified);
+    Quote.ParticipantIds={Guide,Courier};
+    TestTrue(TEXT("A manual reordering cannot inherit the previous qualification"),
+        OGDispatchAuthored::CheckQualification(Store,*Definition,Quote,1,Qualified,Error) && !Qualified);
+    TestTrue(TEXT("An unsatisfied roster produces no made-up substitute"),
+        OGDispatchAuthored::SelectOrderedParty(Store,*Definition,Ruler,Territory,1,{Bystander,Courier},Selected,Error) &&
+        Selected.IsEmpty());
+    auto& Stage=Definition->MissionStages.AddDefaulted_GetRef();
+    Stage.FacilityOutcomesJson=TEXT("[{\"workers\":[\"$participant_2\"],\"label\":\"participant_90\"}]");
+    TestTrue(TEXT("A consequence list binds a role; an unrelated literal does not"),
+        OGDispatchAuthored::DescribePartyShape(*Definition,Shape,Error) && Shape.Minimum==3 &&
+        Shape.QualificationSlots.Num()==1);
+    Stage.ResourceTransfers.AddDefaulted_GetRef().DestinationBinding=TEXT("participant_3");
+    TestFalse(TEXT("Reject a transfer to an impossible seat before any order can be issued"),
+        OGDispatchAuthored::DescribePartyShape(*Definition,Shape,Error));
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDispatchMilestoneReceiptTest,
     "OfflineGame.WorldState.Dispatch.MilestonesUseCommittedEvidence",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

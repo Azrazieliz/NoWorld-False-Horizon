@@ -273,7 +273,9 @@ bool OGDispatchAuthored::Validate(const UOGGatheringDispatchDefinition& D,FStrin
     for (const auto& Objective:D.Objectives)
         if (Objective.CompletionStageId.IsValid() && !Stages.Contains(Objective.CompletionStageId))
             return DispatchError(Error,TEXT("An objective references a missing executed mission stage."));
-    return bMandatory || DispatchError(Error,TEXT("Dispatch needs an authored mandatory objective."));
+    if (!bMandatory) return DispatchError(Error,TEXT("Dispatch needs an authored mandatory objective."));
+    FPartyShape Shape;
+    return DescribePartyShape(D,Shape,Error);
 }
 
 bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
@@ -289,6 +291,9 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
     Quote.TargetLocationId=D.TargetLocationId;
     Quote.Risk=D.RiskBps;
     Quote.RiskTolerance=D.RiskToleranceBps;
+    FPartyShape Shape;
+    if (!DescribePartyShape(D,Shape,Error)) return false;
+    Quote.MinimumPartySize=Shape.Minimum;
     Quote.Briefing=D.Briefing.ToString();
     Quote.RiskDescription=D.RiskDescription.ToString();
     if (D.bRequireKnownTarget)
@@ -516,13 +521,16 @@ bool OGDispatchAuthored::ReadIssuedQualification(IOGWorldStore& Store,const FOGD
 }
 
 bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
-    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error)
+    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error,FString* Missing)
 {
+    if (Missing) Missing->Reset();
     const auto& Participants=Quote.ParticipantIds;
     TArray<FOGEntityId> Skilled;
     if (!ReadQualifiedDispatchParty(Store,Participants,{},D.RequiredParticipantSkillId,
         D.RequiredParticipantSkillState,Tick,Skilled,Error)) return false;
     Qualified=D.RequiredParticipantSkillId.IsEmpty() || Skilled.Num()>=D.MinimumQualifiedParticipants;
+    if (!Qualified && Missing)
+        *Missing=FString::Printf(TEXT("Required skill: %d of %d qualified."),Skilled.Num(),D.MinimumQualifiedParticipants);
     FOGStrategicRuleContext Context;
     if (!BuildContext(Store,Quote.RulerId,Quote.TerritoryId,D.LocationId,D.TargetLocationId,
         Participants,Tick,Context,Error)) return false;
@@ -537,7 +545,13 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
             if (!FOGStrategicRuleExecution::Evaluate(Store,Objective.ParticipantRequirementJson,Context,Meets,Error)) return false;
             if (Meets) ++Capable;
         }
-        Qualified &= Capable>=Objective.MinimumQualifiedParticipants;
+        if (Capable<Objective.MinimumQualifiedParticipants)
+        {
+            Qualified=false;
+            if (Missing && Missing->IsEmpty())
+                *Missing=FString::Printf(TEXT("%s: %d of %d qualified. Check the party order."),
+                    *Objective.DisplayName.ToString(),Capable,Objective.MinimumQualifiedParticipants);
+        }
     }
     return true;
 }

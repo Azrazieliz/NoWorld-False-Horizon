@@ -214,6 +214,10 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                 AddMessage(Content,Fresh.ResourceName+TEXT(" × ")+FText::AsNumber(Fresh.Amount).ToString(),18,GatheringText);
             AddMessage(Content,TEXT("Duration: ")+FText::AsNumber(Fresh.Duration).ToString()+
                 TEXT(" world ticks."),16,GatheringMuted);
+            if (Definition->ParticipantRecoveryWorldTicks>0)
+                AddMessage(Content,TEXT("After returning, the party needs ")+
+                    FText::AsNumber(Definition->ParticipantRecoveryWorldTicks).ToString()+
+                    TEXT(" more ticks to recover before accepting another assignment."),16,GatheringMuted);
             if (Fresh.Type==EOGDispatchType::Gathering)
                 AddMessage(Content, Fresh.Ecology.OriginalId.IsEmpty()
                     ? TEXT("Collection depends on the holding and its remaining stock at arrival.")
@@ -227,6 +231,41 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                         16,GatheringMuted);
                 for (const FString& Objective:Fresh.ObjectiveNames)
                     AddMessage(Content,Objective,16,GatheringText);
+                const auto StoreName=[&](FName Binding)->FString
+                {
+                    if (Binding==TEXT("origin")) return TEXT("this holding");
+                    if (Binding==TEXT("actor") || Binding==TEXT("issuer")) return TEXT("your reserves");
+                    if (Binding==TEXT("target") || Binding==TEXT("location")) return TEXT("the destination");
+                    for (int32 Index=0;Index<Fresh.ParticipantIds.Num();++Index)
+                        if (Binding==FName(*FString::Printf(TEXT("participant_%d"),Index)))
+                            return Labels.Name(Fresh.ParticipantIds[Index]);
+                    return TEXT("mission stores");
+                };
+                TArray<int32> Steps;
+                for (int32 Index=0;Index<Definition->MissionStages.Num();++Index) Steps.Add(Index);
+                Steps.StableSort([&](int32 A,int32 B)
+                    { return Definition->MissionStages[A].OffsetWorldTicks<Definition->MissionStages[B].OffsetWorldTicks; });
+                for (const int32 Index:Steps)
+                {
+                    const auto& Stage=Definition->MissionStages[Index];
+                    const auto* Objective=Definition->Objectives.FindByPredicate(
+                        [&](const auto& Entry){return Entry.ObjectiveId==Stage.ObjectiveId;});
+                    if (!Objective) continue;
+                    AddMessage(Content,TEXT("+")+FText::AsNumber(Stage.OffsetWorldTicks).ToString()+
+                        TEXT(" ticks / ")+Objective->DisplayName.ToString(),16,GatheringGold);
+                    for (const auto& Transfer:Stage.ResourceTransfers)
+                    {
+                        const FString Resource=UOGNativeUiContentDefinition::LabelOr(TEXT("resource"),
+                            Transfer.ResourceId,FText::FromString(TEXT("supplies"))).ToString();
+                        AddMessage(Content,TEXT("On success: ")+Resource+TEXT(" × ")+FText::AsNumber(Transfer.Amount).ToString()+
+                            TEXT(" from ")+StoreName(Transfer.SourceBinding)+TEXT(" to ")+StoreName(Transfer.DestinationBinding)+
+                            TEXT("."),16,GatheringMuted);
+                    }
+                    if (Stage.bAbortOnFailure || Stage.RiskBps>Fresh.RiskTolerance)
+                        AddMessage(Content,Stage.RiskBps>Fresh.RiskTolerance?
+                            TEXT("Exceeds the risk limit. The party will turn back here if it reaches this step."):
+                            TEXT("The party will turn back if this step fails."),16,GatheringMuted);
+                }
             }
             AddAction(Content,TEXT("DISPATCH"),TEXT("gathering/confirm/")+GatheringRequest.ToString());
             AddAction(Content,TEXT("CANCEL"),TEXT("gathering/cancel"));

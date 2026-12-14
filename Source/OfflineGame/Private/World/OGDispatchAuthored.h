@@ -8,6 +8,18 @@ class FJsonObject;
 
 namespace OGDispatchAuthored
 {
+/** Only explicit participant_N operands are roles. A text value, objective
+ * identifier or predicate path that happens to contain that spelling is not. */
+struct FPartyShape
+{
+    int32 Minimum=1;
+    TArray<int32> QualificationSlots;
+    TSet<FOGContentId> LinkedObjectives;
+};
+bool DescribePartyShape(const UOGGatheringDispatchDefinition& Definition,FPartyShape& Out,FString& Error);
+bool SelectOrderedParty(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
+    const FOGEntityId& Ruler,const FOGEntityId& Territory,int64 Tick,const TArray<FOGEntityId>& Available,
+    TArray<FOGEntityId>& Selected,FString& Error);
 bool Validate(const UOGGatheringDispatchDefinition& Definition,FString& Error);
 bool Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
     FOGGatheringDispatchQuote& Quote,int64 Tick,FString& Error);
@@ -33,7 +45,7 @@ bool ReadIssuedQualification(IOGWorldStore& Store,const FOGDispatchRecord& Order
     const FJsonObject& Plan,const TArray<FOGEntityId>& Unavailable,int64 Tick,
     bool& Qualified,TArray<FOGEntityId>& Skilled,FString& Error);
 bool CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
-    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error);
+    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error,FString* Missing=nullptr);
 bool CaptureLaunchEvidence(IOGWorldStore& Store, const UOGGatheringDispatchDefinition& Definition,
     int64 Tick, TArray<FOGEntityId>& BeforeLaunch, FString& Error);
 bool Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,
